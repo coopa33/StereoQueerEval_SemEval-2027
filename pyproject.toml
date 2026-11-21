@@ -2,8 +2,10 @@
 name = "my_project"
 version = "0.1.0"
 dependencies = [
+    "billm>=0.1.6",
     "matplotlib>=3.11.2",
     "pandas>=3.1.1",
+    "transformers>=5.23.0",
 ]
 
 [build-system]
