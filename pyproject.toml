@@ -3,8 +3,12 @@ name = "my_project"
 version = "0.1.0"
 dependencies = [
     "billm>=0.1.6",
+    "emoji>=2.16.0",
     "matplotlib>=3.11.2",
     "pandas>=3.1.1",
+    "scikit-learn>=1.9.1",
+    "texture>=0.1.3",
+    "torch>=2.15.0",
     "transformers>=5.23.0",
 ]
 
