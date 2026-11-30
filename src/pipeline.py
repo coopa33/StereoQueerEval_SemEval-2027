@@ -61,8 +61,16 @@ def main() -> None:
         idx = rng.choice(len(X), size=min(args.sample, len(X)), replace=False)
         X, y = X[idx], y[idx]
 
+    # Stratify when every class has at least 2 rows; otherwise use a plain random split
+    _, counts = np.unique(y, return_counts=True)
+    stratify = y if counts.min() >= 2 else None
+    if stratify is None:
+        print(
+            f"[data] {int((counts < 2).sum())} class(es) have a single row; "
+            "using a non-stratified split"
+        )
     X_train, X_test, y_train, y_test = train_test_split(
-        X, y, test_size=args.test_size, stratify=y, random_state=SEED
+        X, y, test_size=args.test_size, stratify=stratify, random_state=SEED
     )
     print(
         f"[data] {args.language} | input={args.input} | target={args.target} | "
