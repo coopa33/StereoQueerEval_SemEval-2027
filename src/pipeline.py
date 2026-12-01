@@ -14,6 +14,7 @@ from datetime import datetime
 from pathlib import Path
 
 import pandas as pd
+from sklearn.ensemble import VotingClassifier
 from sklearn.metrics import classification_report, f1_score
 
 from globals import INPUTS, SEED, TARGETS
@@ -21,7 +22,12 @@ from load_data import DataSelector, split_data, subsample
 from models import Bert, Llama
 from paths import P_OUT, RAW_DATA_DICT
 
-MODELS = {"llama": Llama, "bert": Bert}
+MODELS = {"llama": Llama, 
+          "bert": Bert, 
+          "voting_hard": {
+              "bert": Bert,
+              "llama": Llama
+          }}
 
 
 def parse_args() -> argparse.Namespace:
@@ -33,7 +39,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--language", choices=list(RAW_DATA_DICT), default="EN")
     p.add_argument("--input", nargs="+", choices=INPUTS, default=["yt_comment"])
     p.add_argument("--target", choices=TARGETS, default="stereotype")
-    p.add_argument("--test-size", type=float, default=0.3)
+    p.add_argument("--test-size", type=float, default=0.2)
     p.add_argument(
         "--sample", type=int, default=None, help="Use only N rows (quick debugging)."
     )

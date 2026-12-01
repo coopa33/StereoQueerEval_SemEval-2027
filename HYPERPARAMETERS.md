@@ -1,0 +1,131 @@
+# Default hyperparameters and pipeline specs
+
+What a run uses when nothing is overridden. Taken from the code on branch `eda`. If you change a default, update this file too.
+
+Sources: [src/models.py](src/models.py), [src/pipeline.py](src/pipeline.py), [src/tune.py](src/tune.py), [src/load_data.py](src/load_data.py), [src/globals.py](src/globals.py), [scripts/run_experiments.sh](scripts/run_experiments.sh).
+
+## Model classes
+
+Both classes are sklearn-style wrappers around `AutoModelForSequenceClassification` and train with the Hugging Face `Trainer`.
+
+### `Llama`: decoder + classification head, (Q)LoRA
+
+| Hyperparameter | Default | Notes |
+|---|---|---|
+| `model_type` | `unsloth/Meta-Llama-3.1-8B-bnb-4bit` | Llama 3.1 8B (base, not instruct), pre-quantized to 4-bit NF4 |
+| `learning_rate` | `2e-4` | |
+| `training_epochs` | `1` | |
+| `max_seq_length` | `256` | tokens; longer inputs are truncated |
+| `train_batch_size` | `8` | per device |
+| `gradient_accumulation_steps` | `1` | effective batch size = 8 |
+| `weight_decay` | `0.01` | |
+| `load_in_4bit` | `True` | QLoRA; needs CUDA |
+| `r` (LoRA rank) | `16` | |
+| `lora_alpha` | `16` | scaling alpha/r = 1 |
+| `lora_dropout` | `0.05` | |
+| `eval_batch_size` | `32` | prediction only |
+| `threshold` | `0.5` | binary targets only, applied to P(second class) |
+| `use_cuda` | `False` | 4-bit loading fails without `use_cuda=True` (`--use-cuda`) |
+
+Fixed (not configurable):
+
+- **LoRA target modules**: `q_proj`, `k_proj`, `v_proj`, `o_proj`, `gate_proj`, `up_proj`, `down_proj` (all attention and MLP projections). `bias="none"`, `task_type=SEQ_CLS`.
+- **Classification head** (`score`): a new linear layer on the hidden state of the last non-padding token. It is trained in full (PEFT `modules_to_save`) and kept out of 4-bit quantization.
+- **Quantization**: the checkpoint's own settings (NF4). The compute dtype is bf16 on GPUs that support it in hardware (Ampere and newer), otherwise fp16. With a checkpoint that is not pre-quantized: NF4, double quantization, same compute dtype.
+- **k-bit preparation**: with 4-bit, `prepare_model_for_kbit_training` runs first. This turns on gradient checkpointing and upcasts the parameters that are not quantized to fp32.
+- **Saved model**: the LoRA adapter and head only. Loading puts them back on top of `model_type`.
+
+### `Bert`: encoder, full fine-tuning
+
+| Hyperparameter | Default | Notes |
+|---|---|---|
+| `model_type` | `bert-base-cased` | English-only checkpoint. For IT/NL, pass a multilingual one, e.g. `xlm-roberta-base` |
+| `learning_rate` | `2e-5` | |
+| `training_epochs` | `3` | |
+| `max_seq_length` | `256` | |
+| `train_batch_size` | `16` | |
+| `gradient_accumulation_steps` | `1` | effective batch size = 16 |
+| `weight_decay` | `0.01` | |
+| `eval_batch_size` | `64` | |
+| `threshold` | `0.5` | binary targets only |
+| `use_cuda` | `False` | |
+
+All weights are trained (no LoRA). The saved model is the full model.
+
+### Shared training settings (both classes)
+
+| Setting | Value |
+|---|---|
+| Optimizer | `Trainer` default (AdamW) |
+| LR schedule | linear decay |
+| Warmup | 3% of total steps (`warmup_steps=0.03`) |
+| Mixed precision | bf16 if the GPU supports it in hardware, otherwise fp16; fp32 on CPU |
+| Batching | `group_by_length` (texts of similar length are batched together), dynamic padding |
+| Tokenizer | right padding; `pad_token = eos_token` if the tokenizer has none |
+| Truncation | at `max_seq_length` |
+| Checkpointing | none during training (`save_strategy="no"`) |
+| Seed | `42` (`SEED` in `globals.py`, used for the Trainer, data splits, subsampling and Optuna) |
+| Class weighting | none (plain cross-entropy) |
+| Early stopping / validation during training | none |
+
+**Prediction**: softmax over the logits. For binary targets the label is `P(second class) >= threshold`, with classes in sorted order (for `stereotype`: `no`, `yes`, so the threshold is on P(`yes`)). For targets with more classes, argmax.
+
+## Data and evaluation
+
+| Spec | Value |
+|---|---|
+| Data | official training TSVs only (EN 2,989, IT 2,400, NL 2,238 rows). The FA dev set is not used |
+| Default language / input / target | `EN` / `yt_comment` / `stereotype` |
+| Missing values | rows with a missing input or target are dropped |
+| Several input columns | joined into one text as `"<column>: <text>"`, one per line, in the order given |
+| Train/test split | 70 / 30 (`--test-size 0.3`), stratified by label (not stratified if a class has a single row), seed 42 |
+| Metric | macro-F1 on the 30% held-out split (`sklearn.metrics.f1_score(average="macro")`), plus a per-class report |
+| Predictions | `outputs/predictions/<model>_<lang>_<inputs>_<target>_<timestamp>.csv` with gold, predicted and per-class probabilities |
+
+Note: `target` (subtask C) is treated as a single-label problem here, with each distinct string such as `group_lgbtqia+` as its own class. The official subtask C score (0.5 × target macro-F1 + 0.5 × identity macro-F1) is not computed by `pipeline.py`. Use `Evaluation Scripts/task_c_evaluation.py` for that.
+
+## Hyperparameter tuning (`src/tune.py`)
+
+| Spec | Value |
+|---|---|
+| Library / sampler | Optuna, TPE (seed 42), maximize |
+| Trials | 20 by default (`--n-trials`) |
+| Split | the same 30% test rows as `pipeline.py` are held out. The other 70% are split 80/20 (`--dev-size 0.2`) into train/dev, stratified, seed 42 |
+| Objective | dev macro-F1 |
+| Threshold | for binary targets, tuned on dev for each trial over 0.05–0.95 in steps of 0.01. The best value is saved with the params |
+| Not tuned | `model_type`, `max_seq_length`, `load_in_4bit`, and the Llama `train_batch_size` |
+| Out-of-memory trials | pruned |
+| Output | `outputs/tuning/<model>_<lang>_<inputs>_<target>/` with `study.db`, `trials.csv`, `best_params.json` |
+
+### Search spaces
+
+**Llama**
+
+| Parameter | Range |
+|---|---|
+| `learning_rate` | 5e-5 to 5e-4 (log scale) |
+| `training_epochs` | 1 to 3 |
+| `gradient_accumulation_steps` | {1, 2, 4} (batch size stays 8, so the effective batch size is 8, 16 or 32) |
+| `r` | {8, 16, 32} |
+| `lora_alpha` | `r × {1, 2}` |
+| `lora_dropout` | 0.0 to 0.1 |
+| `weight_decay` | 0.0 to 0.1 |
+
+**Bert**
+
+| Parameter | Range |
+|---|---|
+| `learning_rate` | 1e-5 to 5e-5 (log scale) |
+| `training_epochs` | 2 to 5 |
+| `train_batch_size` | {16, 32} |
+| `weight_decay` | 0.0 to 0.1 |
+
+`pipeline.py --params-file best_params.json` uses the tuned values. Options given on the command line override them.
+
+## Experiment script (`scripts/run_experiments.sh`)
+
+Defaults: both models, EN only, target `stereotype`, input `yt_comment`, `--use-cuda`, Llama in 4-bit, and the class defaults above for everything else. The other targets and the input combinations (`yt_title yt_comment`, `yt_title yt_description yt_comment`) are in the script but commented out. `USE_TUNED=1` loads `best_params.json` for each run.
+
+## Unused
+
+`MAX_LEN = 256` and `CONTEXTS` in `globals.py` are not used. The sequence length comes from each class's `max_seq_length`.
