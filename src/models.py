@@ -123,10 +123,11 @@ class _HFClassifier(ClassifierMixin, BaseEstimator):
         if y is not None:
             data["label"] = [int(np.searchsorted(self.classes_, v)) for v in y]
         ds = Dataset.from_dict(data)
+        # Use locals, not `self`: `map` pickles the function to fingerprint it,
+        # and through `self` that would copy the whole model (self.model_) to RAM
+        tokenizer, max_len = self.tokenizer_, self.max_seq_length
         return ds.map(
-            lambda b: self.tokenizer_(
-                b["text"], truncation=True, max_length=self.max_seq_length
-            ),
+            lambda b: tokenizer(b["text"], truncation=True, max_length=max_len),
             batched=True,
             remove_columns=["text"],
         )
