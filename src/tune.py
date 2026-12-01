@@ -16,13 +16,17 @@ Example:
 """
 
 import argparse
+import ctypes
 import gc
 import json
+import resource
+import sys
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import optuna
+import psutil
 import torch
 from sklearn.metrics import f1_score
 
@@ -157,6 +161,33 @@ def free_memory() -> None:
     gc.collect()
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
+    # Give memory Python freed back to the OS (Linux/glibc only); otherwise the
+    # process keeps it reserved and the next model load stacks on top of it
+    if sys.platform.startswith("linux"):
+        try:
+            ctypes.CDLL("libc.so.6").malloc_trim(0)
+        except OSError:
+            pass
+
+
+def log_memory(where: str) -> None:
+    """Print this process's RAM now and at its peak, plus free system RAM (and GPU)."""
+    gb = 1024**3
+    rss = psutil.Process().memory_info().rss / gb
+    # ru_maxrss is in KB on Linux, bytes on macOS
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    peak = peak / gb if sys.platform == "darwin" else peak / 1024**2
+    vm = psutil.virtual_memory()
+    msg = (
+        f"[mem] {where:<22} process {rss:5.1f} GB (peak {peak:5.1f}) | "
+        f"system available {vm.available / gb:5.1f} / {vm.total / gb:.1f} GB"
+    )
+    if torch.cuda.is_available():
+        msg += (
+            f" | GPU allocated {torch.cuda.memory_allocated() / gb:5.1f} GB"
+            f" (reserved {torch.cuda.memory_reserved() / gb:.1f})"
+        )
+    print(msg, flush=True)
 
 
 # ---------------------------------------------------------------- main
@@ -226,12 +257,15 @@ def main() -> None:
     def objective(trial: optuna.Trial) -> float:
         params = {**fixed, **suggest(trial)}
         trial.set_user_attr("model_kwargs", params)
-        print(f"[trial {trial.number}] {params}")
+        print(f"[trial {trial.number}] {params}", flush=True)
 
         model = model_cls(**params, use_cuda=args.use_cuda)
+        log_memory("trial start")
         try:
             model.fit(X_train, y_train)
+            log_memory("after load + train")
             proba = model.predict_proba(X_dev)
+            log_memory("after predict")
         except torch.cuda.OutOfMemoryError:
             trial.set_user_attr("failed", "CUDA out of memory")
             raise optuna.TrialPruned("CUDA out of memory")
@@ -239,6 +273,7 @@ def main() -> None:
             model._release()
             del model
             free_memory()
+            log_memory("after release + trim")
 
         y_dev_idx = np.searchsorted(classes, y_dev)
         f1_default = f1_score(y_dev_idx, proba.argmax(axis=1), average="macro")
@@ -249,7 +284,7 @@ def main() -> None:
             trial.set_user_attr("threshold", threshold)
         else:
             f1 = float(f1_default)
-        print(f"[trial {trial.number}] dev macro-F1 = {f1:.4f}")
+        print(f"[trial {trial.number}] dev macro-F1 = {f1:.4f}", flush=True)
         return f1
 
     study.optimize(
