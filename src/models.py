@@ -15,6 +15,7 @@ from sklearn.base import BaseEstimator, ClassifierMixin
 from sklearn.utils.multiclass import check_classification_targets, unique_labels
 from sklearn.utils.validation import check_is_fitted
 from transformers import (
+    AutoConfig,
     AutoModelForSequenceClassification,
     AutoTokenizer,
     BitsAndBytesConfig,
@@ -58,7 +59,10 @@ class _HFClassifier(ClassifierMixin, BaseEstimator):
 
     # ------------------------------------------------------------------ hooks
 
-    def _extra_load_kwargs(self) -> dict[str, Any]:
+    def _adjust_config(self, config) -> None:
+        """Modify the model config in place before loading (e.g. quantization skips)."""
+
+    def _extra_load_kwargs(self, config) -> dict[str, Any]:
         """Extra kwargs for `from_pretrained` (e.g. quantization)."""
         return {}
 
@@ -83,14 +87,19 @@ class _HFClassifier(ClassifierMixin, BaseEstimator):
         return tokenizer
 
     def _load_base_model(self, name, tokenizer):
-        model = AutoModelForSequenceClassification.from_pretrained(
+        config = AutoConfig.from_pretrained(
             name,
             num_labels=len(self.classes_),
             id2label={i: str(c) for i, c in enumerate(self.classes_)},
             label2id={str(c): i for i, c in enumerate(self.classes_)},
+        )
+        self._adjust_config(config)
+        model = AutoModelForSequenceClassification.from_pretrained(
+            name,
+            config=config,
             # Re-initialise the head if the checkpoint has one with another size
             ignore_mismatched_sizes=True,
-            **self._extra_load_kwargs(),
+            **self._extra_load_kwargs(config),
         )
         # Decoders need this to find the last non-pad token in each sequence
         model.config.pad_token_id = tokenizer.pad_token_id
@@ -263,7 +272,28 @@ class Llama(_HFClassifier):
         self.load_path = load_path
         self.use_cuda = use_cuda
 
-    def _extra_load_kwargs(self) -> dict[str, Any]:
+    # The classification head is created fresh and must stay a normal float layer
+    _HEAD = "score"
+
+    def _adjust_config(self, config) -> None:
+        """Keep the `score` head out of a pre-quantized checkpoint's 4-bit layers.
+
+        Pre-quantized checkpoints (e.g. unsloth/*-bnb-4bit) store their own list
+        of modules to skip, made for the causal-LM head (`lm_head`). transformers
+        uses that list as is, so without this the new `score` head would be
+        created as a 4-bit layer and its initialisation fails ("normal_kernel_cuda"
+        not implemented for 'Byte').
+        """
+        qc = getattr(config, "quantization_config", None)
+        if qc is None:
+            return
+        qc = qc if isinstance(qc, dict) else qc.to_dict()
+        skip = list(qc.get("llm_int8_skip_modules") or [])
+        if self._HEAD not in skip:
+            qc["llm_int8_skip_modules"] = skip + [self._HEAD]
+        config.quantization_config = qc
+
+    def _extra_load_kwargs(self, config) -> dict[str, Any]:
         if not self.load_in_4bit:
             return {}
         if not self._cuda():
@@ -271,9 +301,13 @@ class Llama(_HFClassifier):
                 "load_in_4bit requires use_cuda=True and a CUDA device "
                 "(pass load_in_4bit=False and a non-quantized model_type otherwise)."
             )
+        if getattr(config, "quantization_config", None) is not None:
+            # Already quantized: the checkpoint's own settings are used
+            return {"device_map": {"": 0}}
         return {
             "quantization_config": BitsAndBytesConfig(
                 load_in_4bit=True,
+                llm_int8_skip_modules=[self._HEAD],
                 bnb_4bit_quant_type="nf4",
                 bnb_4bit_use_double_quant=True,
                 bnb_4bit_compute_dtype=(
