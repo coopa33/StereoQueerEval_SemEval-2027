@@ -79,6 +79,16 @@ class _HFClassifier(ClassifierMixin, BaseEstimator):
     def _cuda(self) -> bool:
         return self.use_cuda and torch.cuda.is_available()
 
+    def _half_dtype(self) -> torch.dtype:
+        """bf16 only if the GPU supports it in hardware (Ampere+), otherwise fp16.
+
+        `torch.cuda.is_bf16_supported()` also returns True for software emulation
+        (e.g. on a T4), which is many times slower than fp16 there.
+        """
+        if self._cuda() and torch.cuda.is_bf16_supported(including_emulation=False):
+            return torch.bfloat16
+        return torch.float16
+
     def _load_tokenizer(self, name: str):
         tokenizer = AutoTokenizer.from_pretrained(name)
         if tokenizer.pad_token is None:
@@ -137,7 +147,7 @@ class _HFClassifier(ClassifierMixin, BaseEstimator):
         ds = self._to_ds(X, y)
 
         cuda = self._cuda()
-        bf16 = cuda and torch.cuda.is_bf16_supported()
+        bf16 = cuda and self._half_dtype() == torch.bfloat16
         args = TrainingArguments(
             output_dir=str(P_OUT / self._output_name),
             per_device_train_batch_size=self.train_batch_size,
@@ -150,6 +160,8 @@ class _HFClassifier(ClassifierMixin, BaseEstimator):
             bf16=bf16,
             fp16=cuda and not bf16,
             logging_steps=10,
+            # Batch texts of similar length together: much less padding
+            train_sampling_strategy="group_by_length",
             save_strategy="no",
             report_to="none",
             seed=SEED,
@@ -291,6 +303,9 @@ class Llama(_HFClassifier):
         skip = list(qc.get("llm_int8_skip_modules") or [])
         if self._HEAD not in skip:
             qc["llm_int8_skip_modules"] = skip + [self._HEAD]
+        # unsloth checkpoints compute in bf16; on GPUs without bf16 (T4) use fp16
+        if self._cuda():
+            qc["bnb_4bit_compute_dtype"] = str(self._half_dtype()).removeprefix("torch.")
         config.quantization_config = qc
 
     def _extra_load_kwargs(self, config) -> dict[str, Any]:
@@ -302,19 +317,18 @@ class Llama(_HFClassifier):
                 "(pass load_in_4bit=False and a non-quantized model_type otherwise)."
             )
         if getattr(config, "quantization_config", None) is not None:
-            # Already quantized: the checkpoint's own settings are used
-            return {"device_map": {"": 0}}
+            # Already quantized: the checkpoint's settings (+ _adjust_config) are used
+            return {"device_map": {"": 0}, "dtype": self._half_dtype()}
         return {
             "quantization_config": BitsAndBytesConfig(
                 load_in_4bit=True,
                 llm_int8_skip_modules=[self._HEAD],
                 bnb_4bit_quant_type="nf4",
                 bnb_4bit_use_double_quant=True,
-                bnb_4bit_compute_dtype=(
-                    torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
-                ),
+                bnb_4bit_compute_dtype=self._half_dtype(),
             ),
             "device_map": {"": 0},
+            "dtype": self._half_dtype(),
         }
 
     def _prepare_for_training(self, model):
