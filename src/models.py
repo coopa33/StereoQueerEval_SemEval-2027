@@ -219,7 +219,7 @@ class Llama(_HFClassifier):
 
     The hidden state of the last non-padding token is fed to a linear `score` head
     that outputs one logit per class. The backbone is fine-tuned with LoRA (or
-    QLoRA with `load_in_4bit`); the head is trained fully (PEFT `modules_to_save`,
+    QLoRA with `load_in_4bit`, the default); the head is trained fully (PEFT `modules_to_save`,
     set automatically by TaskType.SEQ_CLS). `save_path` stores only the adapter
     and head; loading puts them back on top of `model_type`.
     """
@@ -228,14 +228,15 @@ class Llama(_HFClassifier):
 
     def __init__(
         self,
-        model_type: str = "unsloth/Llama-3.2-1B",
+        # Llama 3.1 8B, pre-quantized to 4-bit (bitsandbytes NF4) by unsloth
+        model_type: str = "unsloth/Meta-Llama-3.1-8B-bnb-4bit",
         learning_rate: float = 2e-4,
         training_epochs: int = 1,
         max_seq_length: int = 256,
         train_batch_size: int = 8,
         gradient_accumulation_steps: int = 1,
         weight_decay: float = 0.01,
-        load_in_4bit: bool = False,
+        load_in_4bit: bool = True,
         r: int = 16,
         lora_alpha: int = 16,
         lora_dropout: float = 0.05,
@@ -266,7 +267,10 @@ class Llama(_HFClassifier):
         if not self.load_in_4bit:
             return {}
         if not self._cuda():
-            raise ValueError("load_in_4bit requires use_cuda=True and a CUDA device.")
+            raise ValueError(
+                "load_in_4bit requires use_cuda=True and a CUDA device "
+                "(pass load_in_4bit=False and a non-quantized model_type otherwise)."
+            )
         return {
             "quantization_config": BitsAndBytesConfig(
                 load_in_4bit=True,

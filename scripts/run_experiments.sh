@@ -7,6 +7,7 @@
 #   PYTHON="uv run python" EPOCHS=3 bash scripts/run_experiments.sh
 #   MODELS="bert" BERT_MODEL_TYPE=roberta-base bash scripts/run_experiments.sh
 #   SAMPLE=200 bash scripts/run_experiments.sh        # quick smoke test
+#   USE_TUNED=1 bash scripts/run_experiments.sh       # use src/tune.py results
 #
 # Each run writes a log to outputs/logs/, the trained model to outputs/models/,
 # and its predictions to outputs/predictions/ (done by src/pipeline.py).
@@ -20,7 +21,8 @@ cd "$ROOT"
 # Leave a setting empty to use the model class's default (see src/models.py).
 PYTHON="${PYTHON:-python}"
 read -r -a MODELS <<< "${MODELS:-llama bert}"
-LLAMA_MODEL_TYPE="${LLAMA_MODEL_TYPE:-unsloth/Llama-3.2-1B}"
+LLAMA_MODEL_TYPE="${LLAMA_MODEL_TYPE:-unsloth/Meta-Llama-3.1-8B-bnb-4bit}"
+LOAD_IN_4BIT="${LOAD_IN_4BIT:-1}"    # llama only: 1 = 4-bit QLoRA, 0 = full precision LoRA
 BERT_MODEL_TYPE="${BERT_MODEL_TYPE:-bert-base-cased}"
 EPOCHS="${EPOCHS:-}"                 # defaults: llama 1, bert 3
 LR="${LR:-}"                         # defaults: llama 2e-4, bert 2e-5
@@ -28,6 +30,7 @@ BATCH_SIZE="${BATCH_SIZE:-}"         # defaults: llama 8, bert 16
 MAX_SEQ_LENGTH="${MAX_SEQ_LENGTH:-}" # default: 256
 R="${R:-}"                           # LoRA rank, llama only (default 16)
 SAMPLE="${SAMPLE:-}"                 # empty = use all rows
+USE_TUNED="${USE_TUNED:-0}"          # 1 = load outputs/tuning/<run name>/best_params.json
 
 LANGUAGES=("EN")
 
@@ -64,6 +67,11 @@ for model in "${MODELS[@]}"; do
         llama)
             MODEL_ARGS=(--model llama --model-type "$LLAMA_MODEL_TYPE")
             [[ -n "$R" ]] && MODEL_ARGS+=(--r "$R")
+            if [[ "$LOAD_IN_4BIT" == "1" ]]; then
+                MODEL_ARGS+=(--load-in-4bit)
+            else
+                MODEL_ARGS+=(--no-load-in-4bit)
+            fi
             ;;
         bert)
             MODEL_ARGS=(--model bert --model-type "$BERT_MODEL_TYPE")
@@ -82,6 +90,16 @@ for model in "${MODELS[@]}"; do
                 log="$LOG_DIR/$name.log"
                 echo "=== [$total] $name  (log: $log)"
 
+                RUN_ARGS=()
+                if [[ "$USE_TUNED" == "1" ]]; then
+                    params="outputs/tuning/$name/best_params.json"
+                    if [[ -f "$params" ]]; then
+                        RUN_ARGS+=(--params-file "$params")
+                    else
+                        echo "!!! no $params; using defaults"
+                    fi
+                fi
+
                 # $input is intentionally unquoted so multiple columns become separate args
                 # shellcheck disable=SC2086
                 if ! $PYTHON src/pipeline.py \
@@ -91,6 +109,7 @@ for model in "${MODELS[@]}"; do
                     --target "$target" \
                     --save-path "$MODEL_DIR/$name" \
                     "${COMMON_ARGS[@]}" \
+                    ${RUN_ARGS[@]+"${RUN_ARGS[@]}"} \
                     2>&1 | tee "$log"; then
                     echo "!!! $name failed"
                     failed+=("$name")

@@ -3,6 +3,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from sklearn.model_selection import train_test_split
 
 from globals import INPUTS, TARGETS
 from paths import P_RAW, RAW_DATA_DICT
@@ -65,6 +66,37 @@ class DataSelector:
 
         return X.to_numpy(), y.to_numpy()
 
+
+
+def split_data(
+    X: np.ndarray, y: np.ndarray, test_size: float, seed: int
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Train/test split, stratified by label when every class has >= 2 rows.
+
+    Used by both `pipeline.py` and `tune.py`, so with the same `test_size` and
+    `seed` they hold out exactly the same test rows.
+    """
+    _, counts = np.unique(y, return_counts=True)
+    stratify = y if counts.min() >= 2 else None
+    if stratify is None:
+        print(
+            f"[data] {int((counts < 2).sum())} class(es) have a single row; "
+            "using a non-stratified split"
+        )
+    X_train, X_test, y_train, y_test = train_test_split(
+        X, y, test_size=test_size, stratify=stratify, random_state=seed
+    )
+    return X_train, X_test, y_train, y_test
+
+
+def subsample(
+    X: np.ndarray, y: np.ndarray, n: int | None, seed: int
+) -> tuple[np.ndarray, np.ndarray]:
+    """Keep a random subset of `n` rows (for quick debugging runs); None keeps all."""
+    if n is None:
+        return X, y
+    idx = np.random.default_rng(seed).choice(len(X), size=min(n, len(X)), replace=False)
+    return X[idx], y[idx]
 
 if __name__ == "__main__":
     selector = DataSelector()

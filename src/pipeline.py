@@ -4,18 +4,20 @@ Example:
     python src/pipeline.py --language EN --input yt_comment --target stereotype
     python src/pipeline.py --language IT --input yt_title yt_comment --target hate_speech --use-cuda
     python src/pipeline.py --model bert --target stereotype --use-cuda
+    python src/pipeline.py --model bert --use-cuda \
+        --params-file outputs/tuning/bert_EN_yt_comment_stereotype/best_params.json
 """
 
 import argparse
+import json
 from datetime import datetime
+from pathlib import Path
 
-import numpy as np
 import pandas as pd
 from sklearn.metrics import classification_report, f1_score
-from sklearn.model_selection import train_test_split
 
 from globals import INPUTS, SEED, TARGETS
-from load_data import DataSelector
+from load_data import DataSelector, split_data, subsample
 from models import Bert, Llama
 from paths import P_OUT, RAW_DATA_DICT
 
@@ -44,6 +46,12 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--batch-size", type=int, default=None)
     p.add_argument("--max-seq-length", type=int, default=None)
     p.add_argument("--use-cuda", action="store_true")
+    p.add_argument(
+        "--params-file",
+        type=Path,
+        default=None,
+        help="best_params.json from tune.py; options given here override it.",
+    )
     p.add_argument("--save-path", default=None, help="Directory to save the model.")
     p.add_argument(
         "--load-path", default=None, help="Load a saved model instead of training."
@@ -52,7 +60,10 @@ def parse_args() -> argparse.Namespace:
     # Llama only
     p.add_argument("--r", type=int, default=None, help="LoRA rank (llama only).")
     p.add_argument(
-        "--load-in-4bit", action="store_true", help="QLoRA (llama only, needs CUDA)."
+        "--load-in-4bit",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="QLoRA (llama only, needs CUDA; on by default, --no-load-in-4bit to disable).",
     )
 
     args = p.parse_args()
@@ -61,8 +72,30 @@ def parse_args() -> argparse.Namespace:
     return args
 
 
+def load_params_file(args: argparse.Namespace) -> dict:
+    """Read tuned model settings and check they were tuned for this setup."""
+    if args.params_file is None:
+        return {}
+    tuned = json.loads(args.params_file.read_text())
+    if tuned["model"] != args.model:
+        raise SystemExit(
+            f"{args.params_file} was tuned for --model {tuned['model']}, not {args.model}"
+        )
+    for key, ours in [
+        ("language", args.language),
+        ("input", args.input),
+        ("target", args.target),
+        ("test_size", args.test_size),
+    ]:
+        if tuned.get(key) != ours:
+            print(f"[params] warning: tuned with {key}={tuned.get(key)!r}, running {ours!r}")
+    print(f"[params] {args.params_file}: {tuned['params']}")
+    return dict(tuned["params"])
+
+
 def build_model(args: argparse.Namespace):
-    kwargs = {
+    kwargs = load_params_file(args)
+    cli = {
         "model_type": args.model_type,
         "learning_rate": args.lr,
         "training_epochs": args.epochs,
@@ -73,8 +106,10 @@ def build_model(args: argparse.Namespace):
         "load_path": args.load_path,
     }
     if args.model == "llama":
-        kwargs.update(r=args.r, load_in_4bit=args.load_in_4bit)
-    return MODELS[args.model](**{k: v for k, v in kwargs.items() if v is not None})
+        cli.update(r=args.r, load_in_4bit=args.load_in_4bit)
+    # Options given on the command line override the params file
+    kwargs.update({k: v for k, v in cli.items() if v is not None})
+    return MODELS[args.model](**kwargs)
 
 
 def main() -> None:
@@ -84,22 +119,8 @@ def main() -> None:
     X, y = DataSelector().select(
         language=args.language, input_col=args.input, target_col=args.target
     )
-    if args.sample is not None:
-        rng = np.random.default_rng(SEED)
-        idx = rng.choice(len(X), size=min(args.sample, len(X)), replace=False)
-        X, y = X[idx], y[idx]
-
-    # Stratify when every class has at least 2 rows; otherwise use a plain random split
-    _, counts = np.unique(y, return_counts=True)
-    stratify = y if counts.min() >= 2 else None
-    if stratify is None:
-        print(
-            f"[data] {int((counts < 2).sum())} class(es) have a single row; "
-            "using a non-stratified split"
-        )
-    X_train, X_test, y_train, y_test = train_test_split(
-        X, y, test_size=args.test_size, stratify=stratify, random_state=SEED
-    )
+    X, y = subsample(X, y, args.sample, SEED)
+    X_train, X_test, y_train, y_test = split_data(X, y, args.test_size, SEED)
     print(
         f"[data] {args.language} | input={args.input} | target={args.target} | "
         f"train={len(X_train)} test={len(X_test)}"
