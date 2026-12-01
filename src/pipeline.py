@@ -1,8 +1,9 @@
-"""Select a dataset, train the Llama classification model, and predict on a held-out split.
+"""Select a dataset, train a classification model (Llama or BERT), and predict on a held-out split.
 
 Example:
     python src/pipeline.py --language EN --input yt_comment --target stereotype
     python src/pipeline.py --language IT --input yt_title yt_comment --target hate_speech --use-cuda
+    python src/pipeline.py --model bert --target stereotype --use-cuda
 """
 
 import argparse
@@ -15,13 +16,15 @@ from sklearn.model_selection import train_test_split
 
 from globals import INPUTS, SEED, TARGETS
 from load_data import DataSelector
-from models import Llama
+from models import Bert, Llama
 from paths import P_OUT, RAW_DATA_DICT
+
+MODELS = {"llama": Llama, "bert": Bert}
 
 
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(
-        description="Train the Llama classifier and predict on a held-out split."
+        description="Train a classifier and predict on a held-out split."
     )
 
     # Data selection
@@ -33,20 +36,45 @@ def parse_args() -> argparse.Namespace:
         "--sample", type=int, default=None, help="Use only N rows (quick debugging)."
     )
 
-    # Model
-    p.add_argument("--model-type", default="unsloth/Llama-3.2-1B")
-    p.add_argument("--epochs", type=int, default=1)
-    p.add_argument("--lr", type=float, default=2e-4)
-    p.add_argument("--batch-size", type=int, default=8)
-    p.add_argument("--max-seq-length", type=int, default=256)
-    p.add_argument("--r", type=int, default=16)
-    p.add_argument("--load-in-4bit", action="store_true")
+    # Model (settings left unset use the chosen model class's defaults)
+    p.add_argument("--model", choices=list(MODELS), default="llama")
+    p.add_argument("--model-type", default=None, help="HF checkpoint name or path.")
+    p.add_argument("--epochs", type=int, default=None)
+    p.add_argument("--lr", type=float, default=None)
+    p.add_argument("--batch-size", type=int, default=None)
+    p.add_argument("--max-seq-length", type=int, default=None)
     p.add_argument("--use-cuda", action="store_true")
-    p.add_argument("--save-path", default=None, help="Directory to save the adapter.")
+    p.add_argument("--save-path", default=None, help="Directory to save the model.")
     p.add_argument(
-        "--load-path", default=None, help="Load a saved adapter instead of training."
+        "--load-path", default=None, help="Load a saved model instead of training."
     )
-    return p.parse_args()
+
+    # Llama only
+    p.add_argument("--r", type=int, default=None, help="LoRA rank (llama only).")
+    p.add_argument(
+        "--load-in-4bit", action="store_true", help="QLoRA (llama only, needs CUDA)."
+    )
+
+    args = p.parse_args()
+    if args.model != "llama" and (args.r is not None or args.load_in_4bit):
+        p.error("--r and --load-in-4bit only apply to --model llama")
+    return args
+
+
+def build_model(args: argparse.Namespace):
+    kwargs = {
+        "model_type": args.model_type,
+        "learning_rate": args.lr,
+        "training_epochs": args.epochs,
+        "train_batch_size": args.batch_size,
+        "max_seq_length": args.max_seq_length,
+        "use_cuda": args.use_cuda,
+        "save_path": args.save_path,
+        "load_path": args.load_path,
+    }
+    if args.model == "llama":
+        kwargs.update(r=args.r, load_in_4bit=args.load_in_4bit)
+    return MODELS[args.model](**{k: v for k, v in kwargs.items() if v is not None})
 
 
 def main() -> None:
@@ -78,18 +106,8 @@ def main() -> None:
     )
 
     # 2. Train (or load) the model
-    model = Llama(
-        model_type=args.model_type,
-        learning_rate=args.lr,
-        training_epochs=args.epochs,
-        train_batch_size=args.batch_size,
-        max_seq_length=args.max_seq_length,
-        r=args.r,
-        load_in_4bit=args.load_in_4bit,
-        use_cuda=args.use_cuda,
-        save_path=args.save_path,
-        load_path=args.load_path,
-    )
+    model = build_model(args)
+    print(f"[model] {args.model} | {model.model_type}")
     model.fit(X_train, y_train)
 
     # 3. Predict
@@ -108,7 +126,7 @@ def main() -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     out_path = (
-        out_dir / f"llama_{args.language}_{'+'.join(args.input)}_{args.target}_{stamp}.csv"
+        out_dir / f"{args.model}_{args.language}_{'+'.join(args.input)}_{args.target}_{stamp}.csv"
     )
     out.to_csv(out_path, index=False)
     print(f"[save] predictions -> {out_path}")

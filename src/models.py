@@ -1,8 +1,7 @@
-from typing import Any, Tuple
+from typing import Any
 import gc
 
 import numpy as np
-import pandas as pd
 import torch
 from datasets import Dataset
 from peft import (
@@ -12,8 +11,7 @@ from peft import (
     get_peft_model,
     prepare_model_for_kbit_training,
 )
-from scipy.special import softmax
-from sklearn.base import BaseEstimator, ClassifierMixin, _fit_context
+from sklearn.base import BaseEstimator, ClassifierMixin
 from sklearn.utils.multiclass import check_classification_targets, unique_labels
 from sklearn.utils.validation import check_is_fitted
 from transformers import (
@@ -29,49 +27,48 @@ from globals import SEED
 from paths import P_OUT
 
 
-class Llama(ClassifierMixin, BaseEstimator):
-    """Llama decoder with a sequence-classification head (LlamaForSequenceClassification).
+class _HFClassifier(ClassifierMixin, BaseEstimator):
+    """Shared sklearn wrapper around a Hugging Face sequence-classification model.
 
-    The hidden state of the last non-padding token is fed to a linear `score` head
-    that outputs one logit per class. The backbone is fine-tuned with LoRA; the head
-    is trained fully (PEFT `modules_to_save`, set automatically by TaskType.SEQ_CLS).
+    Takes raw texts `X` and labels `y` (any labels, e.g. "yes"/"no").
+    Subclasses define their own `__init__` (sklearn reads hyperparameters from
+    its signature) and can override the hooks `_extra_load_kwargs`,
+    `_prepare_for_training` and `_load_trained_model`.
+
+    Every subclass `__init__` must set: model_type, learning_rate, training_epochs,
+    max_seq_length, train_batch_size, gradient_accumulation_steps, weight_decay,
+    eval_batch_size, threshold, save_path, load_path, use_cuda.
     """
 
-    def __init__(
-        self,
-        model_type: str = "unsloth/Llama-3.2-1B",
-        learning_rate: float = 2e-4,
-        training_epochs: int = 1,
-        max_seq_length: int = 256,
-        train_batch_size: int = 8,
-        gradient_accumulation_steps: int = 1,
-        weight_decay: float = 0.01,
-        load_in_4bit: bool = False,
-        r: int = 16,
-        lora_alpha: int = 16,
-        lora_dropout: float = 0.05,
-        eval_batch_size: int = 32,
-        threshold: float = 0.5,
-        save_path: str | None = None,
-        load_path: str | None = None,
-        use_cuda: bool = False,
-    ):
-        self.model_type = model_type
-        self.learning_rate = learning_rate
-        self.training_epochs = training_epochs
-        self.max_seq_length = max_seq_length
-        self.train_batch_size = train_batch_size
-        self.gradient_accumulation_steps = gradient_accumulation_steps
-        self.weight_decay = weight_decay
-        self.load_in_4bit = load_in_4bit
-        self.r = r
-        self.lora_alpha = lora_alpha
-        self.lora_dropout = lora_dropout
-        self.eval_batch_size = eval_batch_size
-        self.threshold = threshold
-        self.save_path = save_path
-        self.load_path = load_path
-        self.use_cuda = use_cuda
+    _output_name = "hf_cls"
+
+    # Set by every subclass __init__ (declared here for type checkers)
+    model_type: str
+    learning_rate: float
+    training_epochs: int
+    max_seq_length: int
+    train_batch_size: int
+    gradient_accumulation_steps: int
+    weight_decay: float
+    eval_batch_size: int
+    threshold: float
+    save_path: str | None
+    load_path: str | None
+    use_cuda: bool
+
+    # ------------------------------------------------------------------ hooks
+
+    def _extra_load_kwargs(self) -> dict[str, Any]:
+        """Extra kwargs for `from_pretrained` (e.g. quantization)."""
+        return {}
+
+    def _prepare_for_training(self, model):
+        """Modify the freshly loaded model before training (e.g. add LoRA)."""
+        return model
+
+    def _load_trained_model(self, tokenizer):
+        """Load a model saved by `_train` from `load_path`."""
+        return self._load_base_model(self.load_path, tokenizer)
 
     # ------------------------------------------------------------------ helpers
 
@@ -82,40 +79,20 @@ class Llama(ClassifierMixin, BaseEstimator):
         tokenizer = AutoTokenizer.from_pretrained(name)
         if tokenizer.pad_token is None:
             tokenizer.pad_token = tokenizer.eos_token
-        # LlamaForSequenceClassification locates the last non-pad token per row,
-        # so right padding (HF default for classification) is fine.
         tokenizer.padding_side = "right"
         return tokenizer
 
-    def _load_base_model(self, tokenizer):
-        kwargs: dict[str, Any] = dict(
+    def _load_base_model(self, name, tokenizer):
+        model = AutoModelForSequenceClassification.from_pretrained(
+            name,
             num_labels=len(self.classes_),
             id2label={i: str(c) for i, c in enumerate(self.classes_)},
             label2id={str(c): i for i, c in enumerate(self.classes_)},
             # Re-initialise the head if the checkpoint has one with another size
             ignore_mismatched_sizes=True,
+            **self._extra_load_kwargs(),
         )
-        if self.load_in_4bit:
-            if not self._cuda():
-                raise ValueError(
-                    "load_in_4bit requires use_cuda=True and a CUDA device."
-                )
-            kwargs["quantization_config"] = BitsAndBytesConfig(
-                load_in_4bit=True,
-                bnb_4bit_quant_type="nf4",
-                bnb_4bit_use_double_quant=True,
-                bnb_4bit_compute_dtype=(
-                    torch.bfloat16
-                    if torch.cuda.is_bf16_supported()
-                    else torch.float16
-                ),
-            )
-            kwargs["device_map"] = {"": 0}
-
-        model = AutoModelForSequenceClassification.from_pretrained(
-            self.model_type, **kwargs
-        )
-        # Needed so the model can find the last non-pad token in each sequence
+        # Decoders need this to find the last non-pad token in each sequence
         model.config.pad_token_id = tokenizer.pad_token_id
         return model
 
@@ -144,29 +121,8 @@ class Llama(ClassifierMixin, BaseEstimator):
 
     def _train(self, X, y):
         tokenizer = self._load_tokenizer(self.model_type)
-        model = self._load_base_model(tokenizer)
-
-        if self.load_in_4bit:
-            model = prepare_model_for_kbit_training(model)
-
-        # (Q)LoRA on the decoder; TaskType.SEQ_CLS keeps the `score` head trainable.
-        lora_config = LoraConfig(
-            task_type=TaskType.SEQ_CLS,
-            r=self.r,
-            lora_alpha=self.lora_alpha,
-            lora_dropout=self.lora_dropout,
-            bias="none",
-            target_modules=[
-                "q_proj",
-                "k_proj",
-                "v_proj",
-                "o_proj",
-                "gate_proj",
-                "up_proj",
-                "down_proj",
-            ],
-        )
-        model = get_peft_model(model, lora_config)
+        model = self._load_base_model(self.model_type, tokenizer)
+        model = self._prepare_for_training(model)
 
         self.tokenizer_ = tokenizer
         ds = self._to_ds(X, y)
@@ -174,7 +130,7 @@ class Llama(ClassifierMixin, BaseEstimator):
         cuda = self._cuda()
         bf16 = cuda and torch.cuda.is_bf16_supported()
         args = TrainingArguments(
-            output_dir=str(P_OUT / "llama_cls"),
+            output_dir=str(P_OUT / self._output_name),
             per_device_train_batch_size=self.train_batch_size,
             gradient_accumulation_steps=self.gradient_accumulation_steps,
             num_train_epochs=self.training_epochs,
@@ -206,12 +162,11 @@ class Llama(ClassifierMixin, BaseEstimator):
             tokenizer.save_pretrained(self.save_path)
 
     def _load(self):
-        """Load a LoRA adapter (+ score head) saved by `_train` on top of `model_type`."""
         assert self.load_path is not None
-        tokenizer = self._load_tokenizer(self.load_path)
-        base = self._load_base_model(tokenizer)
-        self.model_ = PeftModel.from_pretrained(base, self.load_path)
-        self.tokenizer_ = tokenizer
+        self.tokenizer_ = self._load_tokenizer(self.load_path)
+        self.model_ = self._load_trained_model(self.tokenizer_)
+        if self._cuda() and next(self.model_.parameters()).device.type == "cpu":
+            self.model_.to("cuda")
 
     def fit(self, X, y):
         self._release()
@@ -259,94 +214,134 @@ class Llama(ClassifierMixin, BaseEstimator):
         return hasattr(self, "_is_fitted") and self._is_fitted
 
 
-class Bert(ClassifierMixin, BaseEstimator):
+class Llama(_HFClassifier):
+    """Llama decoder with a sequence-classification head (LlamaForSequenceClassification).
+
+    The hidden state of the last non-padding token is fed to a linear `score` head
+    that outputs one logit per class. The backbone is fine-tuned with LoRA (or
+    QLoRA with `load_in_4bit`); the head is trained fully (PEFT `modules_to_save`,
+    set automatically by TaskType.SEQ_CLS). `save_path` stores only the adapter
+    and head; loading puts them back on top of `model_type`.
+    """
+
+    _output_name = "llama_cls"
+
     def __init__(
         self,
-        model_type: str = "bert-base-cased",
-        learning_rate: float = 0.001,
-        solver: str = "AdamW",
+        model_type: str = "unsloth/Llama-3.2-1B",
+        learning_rate: float = 2e-4,
         training_epochs: int = 1,
-        max_seq_length: int = 128,
+        max_seq_length: int = 256,
         train_batch_size: int = 8,
-        use_early_stopping: bool = False,
-        weight_decay: float = 0.0,
+        gradient_accumulation_steps: int = 1,
+        weight_decay: float = 0.01,
+        load_in_4bit: bool = False,
+        r: int = 16,
+        lora_alpha: int = 16,
+        lora_dropout: float = 0.05,
+        eval_batch_size: int = 32,
+        threshold: float = 0.5,
+        save_path: str | None = None,
         load_path: str | None = None,
         use_cuda: bool = False,
-        class_weights: Tuple[float, float] = (1.0, 1.0),
     ):
         self.model_type = model_type
         self.learning_rate = learning_rate
-        self.solver = solver
         self.training_epochs = training_epochs
         self.max_seq_length = max_seq_length
         self.train_batch_size = train_batch_size
-        self.use_early_stopping = use_early_stopping
+        self.gradient_accumulation_steps = gradient_accumulation_steps
         self.weight_decay = weight_decay
+        self.load_in_4bit = load_in_4bit
+        self.r = r
+        self.lora_alpha = lora_alpha
+        self.lora_dropout = lora_dropout
+        self.eval_batch_size = eval_batch_size
+        self.threshold = threshold
+        self.save_path = save_path
         self.load_path = load_path
         self.use_cuda = use_cuda
-        self.class_weights = class_weights
 
-    def _df_to_list(self, df):
-        return [row["text"] for _, row in df.iterrows()]
+    def _extra_load_kwargs(self) -> dict[str, Any]:
+        if not self.load_in_4bit:
+            return {}
+        if not self._cuda():
+            raise ValueError("load_in_4bit requires use_cuda=True and a CUDA device.")
+        return {
+            "quantization_config": BitsAndBytesConfig(
+                load_in_4bit=True,
+                bnb_4bit_quant_type="nf4",
+                bnb_4bit_use_double_quant=True,
+                bnb_4bit_compute_dtype=(
+                    torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+                ),
+            ),
+            "device_map": {"": 0},
+        }
 
-    @_fit_context(prefer_skip_nested_validation=True)
-    def _train(self, X, y):
+    def _prepare_for_training(self, model):
+        if self.load_in_4bit:
+            model = prepare_model_for_kbit_training(model)
 
-        # The simpletransformer model is instantiated here with
-        # the constructor parameters. Any configuration options
-        # not specified in the constructor are set to the
-        # simpletransfomer defaults.
-        args = ClassificationArgs()
-        args.learning_rate = self.learning_rate
-        args.optimizer = self.solver
-        args.num_train_epochs = self.training_epochs
-        args.max_seq_length = self.max_seq_length
-        args.train_batch_size = self.train_batch_size
-        args.use_early_stopping = self.use_early_stopping
-        args.weight_decay = self.weight_decay
-
-        # The model is saved for prediction
-        self.model_ = ClassificationModel(
-            "bert",
-            self.model_type,
-            weight=[self.class_weights[0], self.class_weights[1]],
-            args=args,
-            use_cuda=self.use_cuda,
+        lora_config = LoraConfig(
+            task_type=TaskType.SEQ_CLS,
+            r=self.r,
+            lora_alpha=self.lora_alpha,
+            lora_dropout=self.lora_dropout,
+            bias="none",
+            target_modules=[
+                "q_proj",
+                "k_proj",
+                "v_proj",
+                "o_proj",
+                "gate_proj",
+                "up_proj",
+                "down_proj",
+            ],
         )
+        return get_peft_model(model, lora_config)
 
-        df = pd.DataFrame({"text": X, "labels": y})
-        self.model_.train_model(df)
+    def _load_trained_model(self, tokenizer):
+        """Load the base model, then the saved LoRA adapter (+ head) on top."""
+        assert self.load_path is not None
+        base = self._load_base_model(self.model_type, tokenizer)
+        return PeftModel.from_pretrained(base, self.load_path)
 
-    def _load(self, X, y):
 
-        self.model_ = ClassificationModel(
-            "bert", self.load_path, use_cuda=self.use_cuda
-        )
+class Bert(_HFClassifier):
+    """Encoder (BERT-style) with a sequence-classification head.
 
-    def fit(self, X, y):
+    The whole model is fine-tuned (no LoRA). `save_path` stores the full model,
+    and `load_path` loads it back as is. Works with any encoder checkpoint that
+    `AutoModelForSequenceClassification` supports (BERT, RoBERTa, XLM-R, ...).
+    """
 
-        check_classification_targets(y)
-        self.classes_ = unique_labels(y)
+    _output_name = "bert_cls"
 
-        if self.load_path is not None:
-            self._load(X, y)
-        else:
-            self._train(X, y)
-
-        self._is_fitted = True
-        return self
-
-    def predict(self, X):
-        check_is_fitted(self)
-        texts = list(X)
-        preds, _ = self.model_.predict(texts)
-        return preds
-
-    def predict_proba(self, X):
-        check_is_fitted(self)
-        texts = list(X)
-        _, model_outputs = self.model_.predict(texts)
-        return softmax(model_outputs, axis=1)
-
-    def __sklearn_is_fitted__(self):
-        return hasattr(self, "_is_fitted") and self._is_fitted
+    def __init__(
+        self,
+        model_type: str = "bert-base-cased",
+        learning_rate: float = 2e-5,
+        training_epochs: int = 3,
+        max_seq_length: int = 256,
+        train_batch_size: int = 16,
+        gradient_accumulation_steps: int = 1,
+        weight_decay: float = 0.01,
+        eval_batch_size: int = 64,
+        threshold: float = 0.5,
+        save_path: str | None = None,
+        load_path: str | None = None,
+        use_cuda: bool = False,
+    ):
+        self.model_type = model_type
+        self.learning_rate = learning_rate
+        self.training_epochs = training_epochs
+        self.max_seq_length = max_seq_length
+        self.train_batch_size = train_batch_size
+        self.gradient_accumulation_steps = gradient_accumulation_steps
+        self.weight_decay = weight_decay
+        self.eval_batch_size = eval_batch_size
+        self.threshold = threshold
+        self.save_path = save_path
+        self.load_path = load_path
+        self.use_cuda = use_cuda
