@@ -1,9 +1,5 @@
-"""Tune a classifier's hyperparameters with Optuna on a train/dev split.
-
-The data is split exactly like in `pipeline.py` (same --test-size and seed), so
-the test rows are never seen during tuning. The remaining rows are split again
-into train and dev; every trial trains on train and is scored by macro-F1 on dev.
-For two-class targets the decision threshold is tuned on dev as well.
+"""
+Tuning Suite:
 
 Results go to outputs/tuning/<model>_<language>_<inputs>_<target>/:
     study.db          Optuna study (SQLite); rerunning the same command resumes it
@@ -65,6 +61,15 @@ def suggest_bert(trial: optuna.Trial) -> dict[str, Any]:
         "weight_decay": trial.suggest_float("weight_decay", 0.0, 0.1),
     }
 
+class _KeyProbe:
+    """Stand-in trial that returns the first allowed value for each suggestion."""
+    def suggest_categorical(self, name, choices): return choices[0]
+    def suggest_float(self, name, low, high, **kw): return low
+    def suggest_int(self, name, low, high, **kw): return low
+
+def tuned_keys(model: str) -> set[str]:
+    """Gets the names of the tuned hyperparameters"""
+    return set(SEARCH_SPACES[model](_KeyProbe()))
 
 SEARCH_SPACES = {"llama": suggest_llama, "bert": suggest_bert}
 
@@ -137,17 +142,26 @@ def parse_args() -> argparse.Namespace:
 
 def fixed_params(args: argparse.Namespace) -> dict[str, Any]:
     """Model settings that stay the same in every trial."""
+    # Cli arguments
     fixed = {
         "model_type": args.model_type,
         "max_seq_length": args.max_seq_length,
-        "train_batch_size": args.batch_size,
+        "train_batch_size": args.batch_size, # always None for BERT
         "load_in_4bit": args.load_in_4bit if args.model == "llama" else None,
     }
-    fixed = {k: v for k, v in fixed.items() if v is not None}
-    # Record the defaults actually used, so best_params.json is self-contained
+    # Check for clash between tuned and fixed hyperparams
+    fixed = {k: v for k, v in fixed.items() if v is not None} # remove entries not in cli args
+    tuned = tuned_keys(args.model)
+    if clash := set(fixed) & tuned:
+        raise SystemExit(f"{sorted(clash)} are tuned for {args.model}, don't pass them on the CLI")
+
+    # === Default loop ===
+    # Record the defaults actually used, so best_params.json is self-contained. 
+    # If not in cli args and not in search space, use default
     defaults = MODELS[args.model]().get_params()
+    
     for key in ("model_type", "max_seq_length", "train_batch_size", "load_in_4bit"):
-        if key in defaults:
+        if (key in defaults) and (key not in tuned):
             fixed.setdefault(key, defaults[key])
     return fixed
 
@@ -188,7 +202,10 @@ def main() -> None:
     X, y = DataSelector().select(
         language=args.language, input_col=args.input, target_col=args.target
     )
+
     X, y = subsample(X, y, args.sample, SEED)
+
+    #TODO: Remove test set split, as test set will be provided seperately
     X_rest, _, y_rest, _ = split_data(X, y, args.test_size, SEED)
     X_train, X_dev, y_train, y_dev = split_data(X_rest, y_rest, args.dev_size, SEED)
     print(
@@ -243,6 +260,7 @@ def main() -> None:
 
     # 3. Objective: train on train, score macro-F1 on dev
     def objective(trial: optuna.Trial) -> float:
+        # Use fixed and trial-suggested hyperparameters
         params = {**fixed, **suggest(trial)}
         trial.set_user_attr("model_kwargs", params)
         print(f"[trial {trial.number}] {params}", flush=True)
@@ -294,6 +312,7 @@ def main() -> None:
     if "threshold" in best.user_attrs:
         params["threshold"] = best.user_attrs["threshold"]
 
+    # NOTE: Final dictionary structure of tuning
     result = {
         **{k: v for k, v in setup.items() if k != "fixed_params"},
         "best_trial": best.number,
