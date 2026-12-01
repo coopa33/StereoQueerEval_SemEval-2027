@@ -19,18 +19,18 @@ import argparse
 import ctypes
 import gc
 import json
-import resource
+import os
 import sys
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import optuna
-import psutil
 import torch
 from sklearn.metrics import f1_score
 
 from globals import INPUTS, SEED, TARGETS
+from memdebug import log_memory, start_watcher
 from load_data import DataSelector, split_data, subsample
 from models import Bert, Llama
 from paths import P_OUT, RAW_DATA_DICT
@@ -109,6 +109,11 @@ def parse_args() -> argparse.Namespace:
         help="Llama only; on by default.",
     )
     p.add_argument("--use-cuda", action="store_true")
+    p.add_argument(
+        "--debug-memory",
+        action="store_true",
+        help="Print where RAM grows (stack traces + per-batch RAM during prediction).",
+    )
 
     # Optuna
     p.add_argument("--n-trials", type=int, default=20)
@@ -170,31 +175,14 @@ def free_memory() -> None:
             pass
 
 
-def log_memory(where: str) -> None:
-    """Print this process's RAM now and at its peak, plus free system RAM (and GPU)."""
-    gb = 1024**3
-    rss = psutil.Process().memory_info().rss / gb
-    # ru_maxrss is in KB on Linux, bytes on macOS
-    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-    peak = peak / gb if sys.platform == "darwin" else peak / 1024**2
-    vm = psutil.virtual_memory()
-    msg = (
-        f"[mem] {where:<22} process {rss:5.1f} GB (peak {peak:5.1f}) | "
-        f"system available {vm.available / gb:5.1f} / {vm.total / gb:.1f} GB"
-    )
-    if torch.cuda.is_available():
-        msg += (
-            f" | GPU allocated {torch.cuda.memory_allocated() / gb:5.1f} GB"
-            f" (reserved {torch.cuda.memory_reserved() / gb:.1f})"
-        )
-    print(msg, flush=True)
-
-
 # ---------------------------------------------------------------- main
 
 
 def main() -> None:
     args = parse_args()
+    if args.debug_memory:
+        os.environ["MEM_DEBUG"] = "1"  # read by models.py
+        start_watcher()
 
     # 1. Data: same test split as pipeline.py, then train/dev from the rest
     X, y = DataSelector().select(

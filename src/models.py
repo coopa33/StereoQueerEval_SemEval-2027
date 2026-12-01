@@ -1,5 +1,7 @@
 from typing import Any
+import faulthandler
 import gc
+import sys
 
 import numpy as np
 import torch
@@ -24,6 +26,7 @@ from transformers import (
     TrainingArguments,
 )
 
+import memdebug
 from globals import SEED
 from paths import P_OUT
 
@@ -212,15 +215,36 @@ class _HFClassifier(ClassifierMixin, BaseEstimator):
         device = next(self.model_.parameters()).device
         ds = self._to_ds(X)
 
-        probs = []
-        for s in range(0, len(ds), self.eval_batch_size):
-            batch = self.tokenizer_.pad(
-                ds[s : s + self.eval_batch_size], return_tensors="pt"
-            )
-            batch = {k: v.to(device) for k, v in batch.items()}
-            logits = self.model_(**batch).logits
-            probs.append(torch.softmax(logits.float(), dim=-1).cpu().numpy())
+        debug = memdebug.enabled()
+        if debug:
+            memdebug.log_memory("predict: start")
+            # Also dump all stacks every 5 s from a C thread, in case whatever
+            # uses the RAM holds the GIL and blocks the Python watcher thread
+            faulthandler.dump_traceback_later(5, repeat=True, file=sys.stderr)
 
+        probs = []
+        try:
+            for s in range(0, len(ds), self.eval_batch_size):
+                batch = self.tokenizer_.pad(
+                    ds[s : s + self.eval_batch_size], return_tensors="pt"
+                )
+                batch = {k: v.to(device) for k, v in batch.items()}
+                if debug:
+                    memdebug.log_memory(f"batch {s}: inputs on gpu")
+                logits = self.model_(**batch).logits
+                if debug:
+                    if device.type == "cuda":
+                        torch.cuda.synchronize()  # wait, so RAM is charged to the forward
+                    memdebug.log_memory(
+                        f"batch {s}: forward {tuple(batch['input_ids'].shape)}"
+                    )
+                probs.append(torch.softmax(logits.float(), dim=-1).cpu().numpy())
+        finally:
+            if debug:
+                faulthandler.cancel_dump_traceback_later()
+
+        if debug:
+            memdebug.log_memory("predict: end")
         return np.concatenate(probs, axis=0)
 
     def predict(self, X):
