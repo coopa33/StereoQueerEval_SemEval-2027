@@ -28,12 +28,10 @@ import pandas as pd
 from sklearn.metrics import classification_report, f1_score
 
 from estimators import ESTIMATORS, build_ensemble, build_estimator, load_tuned
-from globals import INPUTS, SEED, TARGETS
-from load_data import DataSelector, split_data, subsample
+from globals import INPUTS, SEED, TARGET_LABELS, TARGETS
+from load_data import DataSelector, decode_target, split_data, subsample, target_strings
+from metrics import calculate_task_c_metrics
 from paths import P_OUT, RAW_DATA_DICT
-
-# Settings for the whole run, passed to every estimator that accepts them
-RUN_WIDE = ("use_cuda", "save_path", "load_path")
 
 
 def parse_args() -> argparse.Namespace:
@@ -137,10 +135,7 @@ def check_params_file(spec: dict[str, Any], args: argparse.Namespace) -> None:
     """Fail if the file was tuned for another model, warn if for other data."""
     if spec["params_file"] is None:
         return
-    try:
-        tuned = load_tuned(spec["params_file"], spec["type"])
-    except ValueError as e:
-        raise SystemExit(str(e))
+    tuned = load_tuned(spec["params_file"], spec["type"])
     for key, ours in [
         ("language", args.language),
         ("input", args.input),
@@ -160,19 +155,18 @@ def add_run_settings(spec: dict[str, Any], args: argparse.Namespace, subdir: str
     """
     accepted = ESTIMATORS[spec["type"]]().get_params()
     run = {
-        "use_cuda": True if args.use_cuda else None,
+        "use_cuda": args.use_cuda or None,
         "save_path": args.save_path,
         "load_path": args.load_path,
     }
-    for key in RUN_WIDE:
-        value = run[key]
+    for key, value in run.items():
         if value is None:
             continue
         if key not in accepted:
             if key != "use_cuda":
                 print(f"[params] note: {spec.get('name', spec['type'])} has no {key}; ignored")
             continue
-        if subdir is not None and key in ("save_path", "load_path"):
+        if subdir is not None and key != "use_cuda":
             value = str(Path(value) / subdir)
         spec["params"].setdefault(key, value)
 
@@ -229,16 +223,28 @@ def main() -> None:
     model.fit(X_train, y_train)
 
     # 3. Predict (hard voting has no probabilities)
-    y_pred = model.predict(X_test)
     proba = model.predict_proba(X_test) if hasattr(model, "predict_proba") else None
-
-    print(classification_report(y_test, y_pred, zero_division=0))
-    print(f"[eval] macro-F1 = {f1_score(y_test, y_pred, average='macro'):.4f}")
+    if y_test.ndim == 2:  # multi-label target
+        # Exactly one scope and at least one identity per row, as the task requires
+        y_pred = decode_target(proba, model.threshold)
+        names = TARGET_LABELS
+        print(classification_report(y_test, y_pred, target_names=names, zero_division=0))
+        y_test, y_pred = target_strings(y_test), target_strings(y_pred)
+        s = calculate_task_c_metrics(y_test, y_pred)
+        print(
+            f"[eval] macro-F1 = {s['target_identity_macro_f1']:.4f} (official subtask C: "
+            f"target {s['target_macro_f1']:.4f}, identity {s['identity_macro_f1']:.4f})"
+        )
+    else:
+        y_pred = model.predict(X_test)
+        names = model.classes_
+        print(classification_report(y_test, y_pred, zero_division=0))
+        print(f"[eval] macro-F1 = {f1_score(y_test, y_pred, average='macro'):.4f}")
 
     # 4. Save predictions
     out = pd.DataFrame({"text": X_test, "gold": y_test, "pred": y_pred})
     if proba is not None:
-        for i, c in enumerate(model.classes_):
+        for i, c in enumerate(names):
             out[f"p_{c}"] = proba[:, i]
 
     out_dir = P_OUT / "predictions"

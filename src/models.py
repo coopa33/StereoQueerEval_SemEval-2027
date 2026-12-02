@@ -21,6 +21,7 @@ from transformers import (
     DataCollatorWithPadding,
     Trainer,
     TrainingArguments,
+    set_seed,
 )
 
 from globals import SEED
@@ -30,19 +31,16 @@ from paths import P_OUT
 class _HFClassifier(ClassifierMixin, BaseEstimator):
     """Shared sklearn wrapper around a Hugging Face sequence-classification model.
 
-    Takes raw texts `X` and labels `y` (any labels, e.g. "yes"/"no").
+    Takes raw texts `X` and labels `y`: either a 1D array of any labels (e.g.
+    "yes"/"no"), or a 2D 0/1 indicator matrix for multi-label classification.
     Subclasses define their own `__init__` (sklearn reads hyperparameters from
     its signature) and can override the hooks `_load_kwargs`,
     `_prepare_for_training` and `_load_trained_model`.
-
-    Every subclass `__init__` must set: model_type, learning_rate, training_epochs,
-    max_seq_length, train_batch_size, gradient_accumulation_steps, weight_decay,
-    eval_batch_size, threshold, save_path, load_path, use_cuda.
     """
 
     _output_name = "hf_cls"
 
-    # Set by every subclass __init__ (declared here for type checkers)
+    # Every subclass __init__ must set these (declared here for type checkers)
     model_type: str
     learning_rate: float
     training_epochs: int
@@ -98,6 +96,8 @@ class _HFClassifier(ClassifierMixin, BaseEstimator):
             num_labels=len(self.classes_),
             id2label={i: str(c) for i, c in enumerate(self.classes_)},
             label2id={str(c): i for i, c in enumerate(self.classes_)},
+            # Multi-label: sigmoid + BCE loss instead of softmax + cross-entropy
+            problem_type="multi_label_classification" if self.multi_label_ else None,
         )
         load_kwargs = self._load_kwargs(config)  # before from_pretrained: may edit config
         model = AutoModelForSequenceClassification.from_pretrained(
@@ -114,7 +114,10 @@ class _HFClassifier(ClassifierMixin, BaseEstimator):
     def _to_ds(self, X, y=None) -> Dataset:
         data: dict[str, list[Any]] = {"text": [str(x) for x in X]}
         if y is not None:
-            data["label"] = [int(np.searchsorted(self.classes_, v)) for v in y]
+            # BCE needs float targets; cross-entropy needs class indices
+            data["label"] = (
+                y.astype(float) if self.multi_label_ else np.searchsorted(self.classes_, y)
+            ).tolist()
         ds = Dataset.from_dict(data)
         # Use locals, not `self`: `map` pickles the function to fingerprint it,
         # and through `self` that would copy the whole model (self.model_) to RAM
@@ -136,6 +139,8 @@ class _HFClassifier(ClassifierMixin, BaseEstimator):
     # ------------------------------------------------------------------ fit
 
     def _train(self, X, y):
+        # The new head and LoRA weights are initialised before the Trainer seeds anything
+        set_seed(SEED)
         tokenizer = self._load_tokenizer(self.model_type)
         model = self._load_base_model(self.model_type, tokenizer)
         model = self._prepare_for_training(model)
@@ -189,7 +194,8 @@ class _HFClassifier(ClassifierMixin, BaseEstimator):
     def fit(self, X, y):
         self._release()
         check_classification_targets(y)
-        self.classes_ = unique_labels(y)
+        self.multi_label_ = np.ndim(y) == 2
+        self.classes_ = unique_labels(y)  # multi-label: column indices 0..n-1
 
         if self.load_path is not None:
             self._load()
@@ -201,7 +207,7 @@ class _HFClassifier(ClassifierMixin, BaseEstimator):
 
     @torch.no_grad()
     def predict_proba(self, X):
-        """Return class probabilities, shape (n_samples, n_classes), ordered as classes_."""
+        """Class probabilities (per-label sigmoid if multi-label), shape (n_samples, n_classes)."""
         check_is_fitted(self)
         self.model_.eval()
         device = next(self.model_.parameters()).device
@@ -211,12 +217,15 @@ class _HFClassifier(ClassifierMixin, BaseEstimator):
         for s in range(0, len(ds), self.eval_batch_size):
             batch = self.tokenizer_.pad(ds[s : s + self.eval_batch_size], return_tensors="pt")
             batch = {k: v.to(device) for k, v in batch.items()}
-            logits = self.model_(**batch).logits
-            probs.append(torch.softmax(logits.float(), dim=-1).cpu().numpy())
+            logits = self.model_(**batch).logits.float()
+            p = torch.sigmoid(logits) if self.multi_label_ else torch.softmax(logits, dim=-1)
+            probs.append(p.cpu().numpy())
         return np.concatenate(probs, axis=0)
 
     def predict(self, X):
         proba = self.predict_proba(X)
+        if self.multi_label_:
+            return (proba >= self.threshold).astype(int)
         if len(self.classes_) == 2:
             idx = (proba[:, 1] >= self.threshold).astype(int)
         else:

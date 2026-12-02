@@ -4,9 +4,29 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import MultiLabelBinarizer
 
-from globals import INPUTS, TARGETS
+from globals import INPUTS, TARGET_LABELS, TARGETS
 from paths import P_RAW, RAW_DATA_DICT
+
+
+def decode_target(proba: np.ndarray, threshold: float = 0.5) -> np.ndarray:
+    """Probabilities over TARGET_LABELS -> valid indicator matrix.
+
+    Scope: the likelier of group/individual. Identities: those >= threshold
+    (capped at the row max, so at least one is always picked).
+    """
+    Y = np.zeros(proba.shape, dtype=int)
+    Y[np.arange(len(proba)), proba[:, :2].argmax(axis=1)] = 1
+    ids = proba[:, 2:]
+    Y[:, 2:] = ids >= np.minimum(threshold, ids.max(axis=1, keepdims=True))
+    return Y
+
+
+def target_strings(Y: np.ndarray) -> np.ndarray:
+    """Indicator matrix over TARGET_LABELS -> 'group_l,g' strings."""
+    names = np.array(TARGET_LABELS)
+    return np.array([f"{names[r[:2].argmax()]}_{','.join(names[2:][r[2:] == 1])}" for r in Y])
 
 
 class DataSelector:
@@ -45,6 +65,9 @@ class DataSelector:
         `input_col` can be one column or several. With several, the fields are
         joined into one text, each prefixed with its column name, e.g.
         "yt_title: ...\\nyt_comment: ...".
+
+        For `target`, rows with `none` (non-hateful) are dropped and y is an
+        indicator matrix over TARGET_LABELS.
         """
         cols = [input_col] if isinstance(input_col, str) else list(input_col)
         unknown = [c for c in cols if c not in INPUTS]
@@ -55,6 +78,14 @@ class DataSelector:
 
         df = self.load_frame(language)
         df = df.dropna(subset=cols + [target_col])
+        if target_col == "target":
+            df = df.loc[df[target_col] != "none"]
+            # 'group_l,g' -> ['group', 'l', 'g'] -> indicator row
+            y = MultiLabelBinarizer(classes=TARGET_LABELS).fit_transform(
+                df[target_col].str.split("[_,]", regex=True)
+            )
+        else:
+            y = df[target_col].astype(str).to_numpy()
 
         if len(cols) == 1:
             X = df[cols[0]].astype(str)
@@ -62,9 +93,7 @@ class DataSelector:
             X = df[cols].astype(str).apply(
                 lambda row: "\n".join(f"{c}: {row[c]}" for c in cols), axis=1
             )
-        y = df[target_col].astype(str)
-
-        return X.to_numpy(), y.to_numpy()
+        return X.to_numpy(), y
 
 
 
@@ -73,11 +102,12 @@ def split_data(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Train/test split, stratified by label when every class has >= 2 rows.
 
-    Used by both `pipeline.py` and `tune.py`, so with the same `test_size` and
+    Multi-label y is stratified by its first column (group vs individual). Used by both `pipeline.py` and `tune.py`, so with the same `test_size` and
     `seed` they hold out exactly the same test rows.
     """
-    _, counts = np.unique(y, return_counts=True)
-    stratify = y if counts.min() >= 2 else None
+    strat = y[:, 0] if y.ndim == 2 else y
+    _, counts = np.unique(strat, return_counts=True)
+    stratify = strat if counts.min() >= 2 else None
     if stratify is None:
         print(
             f"[data] {int((counts < 2).sum())} class(es) have a single row; "
