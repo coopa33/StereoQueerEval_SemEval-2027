@@ -1,7 +1,5 @@
 from typing import Any
-import faulthandler
 import gc
-import sys
 
 import numpy as np
 import torch
@@ -20,13 +18,11 @@ from transformers import (
     AutoConfig,
     AutoModelForSequenceClassification,
     AutoTokenizer,
-    BitsAndBytesConfig,
     DataCollatorWithPadding,
     Trainer,
     TrainingArguments,
 )
 
-import memdebug
 from globals import SEED
 from paths import P_OUT
 
@@ -36,7 +32,7 @@ class _HFClassifier(ClassifierMixin, BaseEstimator):
 
     Takes raw texts `X` and labels `y` (any labels, e.g. "yes"/"no").
     Subclasses define their own `__init__` (sklearn reads hyperparameters from
-    its signature) and can override the hooks `_extra_load_kwargs`,
+    its signature) and can override the hooks `_load_kwargs`,
     `_prepare_for_training` and `_load_trained_model`.
 
     Every subclass `__init__` must set: model_type, learning_rate, training_epochs,
@@ -62,11 +58,8 @@ class _HFClassifier(ClassifierMixin, BaseEstimator):
 
     # ------------------------------------------------------------------ hooks
 
-    def _adjust_config(self, config) -> None:
-        """Modify the model config in place before loading (e.g. quantization skips)."""
-
-    def _extra_load_kwargs(self, config) -> dict[str, Any]:
-        """Extra kwargs for `from_pretrained` (e.g. quantization)."""
+    def _load_kwargs(self, config) -> dict[str, Any]:
+        """Extra kwargs for `from_pretrained`; may also adjust `config` in place."""
         return {}
 
     def _prepare_for_training(self, model):
@@ -106,13 +99,13 @@ class _HFClassifier(ClassifierMixin, BaseEstimator):
             id2label={i: str(c) for i, c in enumerate(self.classes_)},
             label2id={str(c): i for i, c in enumerate(self.classes_)},
         )
-        self._adjust_config(config)
+        load_kwargs = self._load_kwargs(config)  # before from_pretrained: may edit config
         model = AutoModelForSequenceClassification.from_pretrained(
             name,
             config=config,
             # Re-initialise the head if the checkpoint has one with another size
             ignore_mismatched_sizes=True,
-            **self._extra_load_kwargs(config),
+            **load_kwargs,
         )
         # Decoders need this to find the last non-pad token in each sequence
         model.config.pad_token_id = tokenizer.pad_token_id
@@ -202,8 +195,6 @@ class _HFClassifier(ClassifierMixin, BaseEstimator):
             self._load()
         else:
             self._train(X, y)
-
-        self._is_fitted = True
         return self
 
     # ------------------------------------------------------------------ predict
@@ -216,36 +207,12 @@ class _HFClassifier(ClassifierMixin, BaseEstimator):
         device = next(self.model_.parameters()).device
         ds = self._to_ds(X)
 
-        debug = memdebug.enabled()
-        if debug:
-            memdebug.log_memory("predict: start")
-            # Also dump all stacks every 5 s from a C thread, in case whatever
-            # uses the RAM holds the GIL and blocks the Python watcher thread
-            faulthandler.dump_traceback_later(5, repeat=True, file=sys.stderr)
-
         probs = []
-        try:
-            for s in range(0, len(ds), self.eval_batch_size):
-                batch = self.tokenizer_.pad(
-                    ds[s : s + self.eval_batch_size], return_tensors="pt"
-                )
-                batch = {k: v.to(device) for k, v in batch.items()}
-                if debug:
-                    memdebug.log_memory(f"batch {s}: inputs on gpu")
-                logits = self.model_(**batch).logits
-                if debug:
-                    if device.type == "cuda":
-                        torch.cuda.synchronize()  # wait, so RAM is charged to the forward
-                    memdebug.log_memory(
-                        f"batch {s}: forward {tuple(batch['input_ids'].shape)}"
-                    )
-                probs.append(torch.softmax(logits.float(), dim=-1).cpu().numpy())
-        finally:
-            if debug:
-                faulthandler.cancel_dump_traceback_later()
-
-        if debug:
-            memdebug.log_memory("predict: end")
+        for s in range(0, len(ds), self.eval_batch_size):
+            batch = self.tokenizer_.pad(ds[s : s + self.eval_batch_size], return_tensors="pt")
+            batch = {k: v.to(device) for k, v in batch.items()}
+            logits = self.model_(**batch).logits
+            probs.append(torch.softmax(logits.float(), dim=-1).cpu().numpy())
         return np.concatenate(probs, axis=0)
 
     def predict(self, X):
@@ -256,16 +223,14 @@ class _HFClassifier(ClassifierMixin, BaseEstimator):
             idx = proba.argmax(axis=1)
         return self.classes_[idx]
 
-    def __sklearn_is_fitted__(self):
-        return hasattr(self, "_is_fitted") and self._is_fitted
-
 
 class Llama(_HFClassifier):
     """Llama decoder with a sequence-classification head (LlamaForSequenceClassification).
 
     The hidden state of the last non-padding token is fed to a linear `score` head
-    that outputs one logit per class. The backbone is fine-tuned with LoRA (or
-    QLoRA with `load_in_4bit`, the default); the head is trained fully (PEFT `modules_to_save`,
+    that outputs one logit per class. The backbone is fine-tuned with LoRA; with a
+    pre-quantized checkpoint (the default) that is QLoRA, in 4-bit on the GPU. The
+    head is trained fully (PEFT `modules_to_save`,
     set automatically by TaskType.SEQ_CLS). `save_path` stores only the adapter
     and head; loading puts them back on top of `model_type`.
     """
@@ -282,7 +247,6 @@ class Llama(_HFClassifier):
         train_batch_size: int = 8,
         gradient_accumulation_steps: int = 1,
         weight_decay: float = 0.01,
-        load_in_4bit: bool = True,
         r: int = 16,
         lora_alpha: int = 16,
         lora_dropout: float = 0.05,
@@ -299,7 +263,6 @@ class Llama(_HFClassifier):
         self.train_batch_size = train_batch_size
         self.gradient_accumulation_steps = gradient_accumulation_steps
         self.weight_decay = weight_decay
-        self.load_in_4bit = load_in_4bit
         self.r = r
         self.lora_alpha = lora_alpha
         self.lora_dropout = lora_dropout
@@ -309,55 +272,22 @@ class Llama(_HFClassifier):
         self.load_path = load_path
         self.use_cuda = use_cuda
 
-    # The classification head is created fresh and must stay a normal float layer
-    _HEAD = "score"
-
-    def _adjust_config(self, config) -> None:
-        """Keep the `score` head out of a pre-quantized checkpoint's 4-bit layers.
-
-        Pre-quantized checkpoints (e.g. unsloth/*-bnb-4bit) store their own list
-        of modules to skip, made for the causal-LM head (`lm_head`). transformers
-        uses that list as is, so without this the new `score` head would be
-        created as a 4-bit layer and its initialisation fails ("normal_kernel_cuda"
-        not implemented for 'Byte').
-        """
+    def _load_kwargs(self, config) -> dict[str, Any]:
+        """Pre-quantized checkpoints (e.g. unsloth/*-bnb-4bit) load in 4-bit on the GPU."""
         qc = getattr(config, "quantization_config", None)
-        if qc is None:
-            return
-        qc = qc if isinstance(qc, dict) else qc.to_dict()
-        skip = list(qc.get("llm_int8_skip_modules") or [])
-        if self._HEAD not in skip:
-            qc["llm_int8_skip_modules"] = skip + [self._HEAD]
-        # unsloth checkpoints compute in bf16; on GPUs without bf16 (T4) use fp16
-        if self._cuda():
-            qc["bnb_4bit_compute_dtype"] = str(self._half_dtype()).removeprefix("torch.")
-        config.quantization_config = qc
-
-    def _extra_load_kwargs(self, config) -> dict[str, Any]:
-        if not self.load_in_4bit:
-            return {}
+        if not qc:
+            return {}  # normal checkpoint: load as usual
         if not self._cuda():
-            raise ValueError(
-                "load_in_4bit requires use_cuda=True and a CUDA device "
-                "(pass load_in_4bit=False and a non-quantized model_type otherwise)."
-            )
-        if getattr(config, "quantization_config", None) is not None:
-            # Already quantized: the checkpoint's settings (+ _adjust_config) are used
-            return {"device_map": {"": 0}, "dtype": self._half_dtype()}
-        return {
-            "quantization_config": BitsAndBytesConfig(
-                load_in_4bit=True,
-                llm_int8_skip_modules=[self._HEAD],
-                bnb_4bit_quant_type="nf4",
-                bnb_4bit_use_double_quant=True,
-                bnb_4bit_compute_dtype=self._half_dtype(),
-            ),
-            "device_map": {"": 0},
-            "dtype": self._half_dtype(),
-        }
+            raise ValueError(f"{self.model_type} is 4-bit and needs use_cuda=True and a GPU.")
+        # The checkpoint only keeps "lm_head" unquantized; the new classification head
+        # ("score") must stay a normal layer too, or its initialisation crashes
+        qc["llm_int8_skip_modules"] = [*(qc.get("llm_int8_skip_modules") or []), "score"]
+        # unsloth assumes bf16; use fp16 on GPUs without real bf16 support (e.g. T4)
+        qc["bnb_4bit_compute_dtype"] = str(self._half_dtype()).removeprefix("torch.")
+        return {"device_map": {"": 0}, "dtype": self._half_dtype()}
 
     def _prepare_for_training(self, model):
-        if self.load_in_4bit:
+        if getattr(model.config, "quantization_config", None):
             model = prepare_model_for_kbit_training(model)
 
         lora_config = LoraConfig(

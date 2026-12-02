@@ -15,7 +15,6 @@ import argparse
 import ctypes
 import gc
 import json
-import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -26,7 +25,6 @@ import torch
 from sklearn.metrics import f1_score
 
 from globals import INPUTS, SEED, TARGETS
-from memdebug import log_memory, start_watcher
 from load_data import DataSelector, split_data, subsample
 from models import Bert, Llama
 from paths import P_OUT, RAW_DATA_DICT
@@ -107,18 +105,7 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help="Llama: fixed per-device batch size (tuned via gradient accumulation).",
     )
-    p.add_argument(
-        "--load-in-4bit",
-        action=argparse.BooleanOptionalAction,
-        default=None,
-        help="Llama only; on by default.",
-    )
     p.add_argument("--use-cuda", action="store_true")
-    p.add_argument(
-        "--debug-memory",
-        action="store_true",
-        help="Print where RAM grows (stack traces + per-batch RAM during prediction).",
-    )
 
     # Optuna
     p.add_argument("--n-trials", type=int, default=20)
@@ -133,8 +120,6 @@ def parse_args() -> argparse.Namespace:
     )
 
     args = p.parse_args()
-    if args.model != "llama" and args.load_in_4bit:
-        p.error("--load-in-4bit only applies to --model llama")
     if args.model == "bert" and args.batch_size is not None:
         p.error("--batch-size is tuned for bert; leave it out")
     return args
@@ -147,7 +132,6 @@ def fixed_params(args: argparse.Namespace) -> dict[str, Any]:
         "model_type": args.model_type,
         "max_seq_length": args.max_seq_length,
         "train_batch_size": args.batch_size, # always None for BERT
-        "load_in_4bit": args.load_in_4bit if args.model == "llama" else None,
     }
     # Check for clash between tuned and fixed hyperparams
     fixed = {k: v for k, v in fixed.items() if v is not None} # remove entries not in cli args
@@ -160,7 +144,7 @@ def fixed_params(args: argparse.Namespace) -> dict[str, Any]:
     # If not in cli args and not in search space, use default
     defaults = MODELS[args.model]().get_params()
     
-    for key in ("model_type", "max_seq_length", "train_batch_size", "load_in_4bit"):
+    for key in ("model_type", "max_seq_length", "train_batch_size"):
         if (key in defaults) and (key not in tuned):
             fixed.setdefault(key, defaults[key])
     return fixed
@@ -194,9 +178,6 @@ def free_memory() -> None:
 
 def main() -> None:
     args = parse_args()
-    if args.debug_memory:
-        os.environ["MEM_DEBUG"] = "1"  # read by models.py
-        start_watcher()
 
     # 1. Data: same test split as pipeline.py, then train/dev from the rest
     X, y = DataSelector().select(
@@ -266,12 +247,9 @@ def main() -> None:
         print(f"[trial {trial.number}] {params}", flush=True)
 
         model = model_cls(**params, use_cuda=args.use_cuda)
-        log_memory("trial start")
         try:
             model.fit(X_train, y_train)
-            log_memory("after load + train")
             proba = model.predict_proba(X_dev)
-            log_memory("after predict")
         except torch.cuda.OutOfMemoryError:
             trial.set_user_attr("failed", "CUDA out of memory")
             raise optuna.TrialPruned("CUDA out of memory")
@@ -279,7 +257,6 @@ def main() -> None:
             model._release()
             del model
             free_memory()
-            log_memory("after release + trim")
 
         y_dev_idx = np.searchsorted(classes, y_dev)
         f1_default = f1_score(y_dev_idx, proba.argmax(axis=1), average="macro")

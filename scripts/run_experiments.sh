@@ -21,8 +21,8 @@ cd "$ROOT"
 # Leave a setting empty to use the model class's default (see src/models.py).
 PYTHON="${PYTHON:-python}"
 read -r -a MODELS <<< "${MODELS:-llama bert}"
+# Pre-quantized checkpoint = 4-bit QLoRA; a normal checkpoint = full precision LoRA
 LLAMA_MODEL_TYPE="${LLAMA_MODEL_TYPE:-unsloth/Meta-Llama-3.1-8B-bnb-4bit}"
-LOAD_IN_4BIT="${LOAD_IN_4BIT:-1}"    # llama only: 1 = 4-bit QLoRA, 0 = full precision LoRA
 BERT_MODEL_TYPE="${BERT_MODEL_TYPE:-bert-base-cased}"
 EPOCHS="${EPOCHS:-}"                 # defaults: llama 1, bert 3
 LR="${LR:-}"                         # defaults: llama 2e-4, bert 2e-5
@@ -53,10 +53,10 @@ MODEL_DIR="outputs/models/$STAMP"
 mkdir -p "$LOG_DIR" "$MODEL_DIR"
 
 COMMON_ARGS=(--use-cuda)
-[[ -n "$EPOCHS" ]] && COMMON_ARGS+=(--epochs "$EPOCHS")
-[[ -n "$LR" ]] && COMMON_ARGS+=(--lr "$LR")
-[[ -n "$BATCH_SIZE" ]] && COMMON_ARGS+=(--batch-size "$BATCH_SIZE")
-[[ -n "$MAX_SEQ_LENGTH" ]] && COMMON_ARGS+=(--max-seq-length "$MAX_SEQ_LENGTH")
+[[ -n "$EPOCHS" ]] && COMMON_ARGS+=(--set "training_epochs=$EPOCHS")
+[[ -n "$LR" ]] && COMMON_ARGS+=(--set "learning_rate=$LR")
+[[ -n "$BATCH_SIZE" ]] && COMMON_ARGS+=(--set "train_batch_size=$BATCH_SIZE")
+[[ -n "$MAX_SEQ_LENGTH" ]] && COMMON_ARGS+=(--set "max_seq_length=$MAX_SEQ_LENGTH")
 [[ -n "$SAMPLE" ]] && COMMON_ARGS+=(--sample "$SAMPLE")
 
 failed=()
@@ -65,16 +65,11 @@ total=0
 for model in "${MODELS[@]}"; do
     case "$model" in
         llama)
-            MODEL_ARGS=(--model llama --model-type "$LLAMA_MODEL_TYPE")
-            [[ -n "$R" ]] && MODEL_ARGS+=(--r "$R")
-            if [[ "$LOAD_IN_4BIT" == "1" ]]; then
-                MODEL_ARGS+=(--load-in-4bit)
-            else
-                MODEL_ARGS+=(--no-load-in-4bit)
-            fi
+            MODEL_ARGS=(--model llama --set "model_type=$LLAMA_MODEL_TYPE")
+            [[ -n "$R" ]] && MODEL_ARGS+=(--set "r=$R")
             ;;
         bert)
-            MODEL_ARGS=(--model bert --model-type "$BERT_MODEL_TYPE")
+            MODEL_ARGS=(--model bert --set "model_type=$BERT_MODEL_TYPE")
             ;;
         *)
             echo "Unknown model '$model' (use llama and/or bert)" >&2

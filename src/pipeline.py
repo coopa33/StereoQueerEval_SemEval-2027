@@ -1,39 +1,47 @@
-"""Select a dataset, train a classification model (Llama or BERT), and predict on a held-out split.
+"""Select a dataset, train a classifier or voting ensemble, and predict on a held-out split.
+
+Estimator settings: class defaults, overridden by a tune.py params file,
+overridden by --set KEY=VALUE.
 
 Example:
     python src/pipeline.py --language EN --input yt_comment --target stereotype
     python src/pipeline.py --language IT --input yt_title yt_comment --target hate_speech --use-cuda
-    python src/pipeline.py --model bert --target stereotype --use-cuda
+    python src/pipeline.py --model bert --use-cuda --set learning_rate=3e-5 --set training_epochs=4
     python src/pipeline.py --model bert --use-cuda \
         --params-file outputs/tuning/bert_EN_yt_comment_stereotype/best_params.json
+    python src/pipeline.py --model tfidf_logreg --set logisticregression__C=10
+
+    # Ensemble: --estimator NAME=TYPE[:PARAMS_FILE], --set NAME__PARAM=VALUE
+    python src/pipeline.py --voting soft --use-cuda \
+        --estimator bert=bert:outputs/tuning/bert_EN_yt_comment_stereotype/best_params.json \
+        --estimator llama=llama --estimator tfidf=tfidf_logreg \
+        --set llama__r=16 --set tfidf__logisticregression__C=10 --weights 2 2 1
 """
 
 import argparse
-import json
+import ast
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
-from sklearn.ensemble import VotingClassifier
 from sklearn.metrics import classification_report, f1_score
 
+from estimators import ESTIMATORS, build_ensemble, build_estimator, load_tuned
 from globals import INPUTS, SEED, TARGETS
 from load_data import DataSelector, split_data, subsample
-from models import Bert, Llama
 from paths import P_OUT, RAW_DATA_DICT
 
-MODELS = {"llama": Llama, 
-          "bert": Bert, 
-          "voting_hard": {
-              "bert": Bert,
-              "llama": Llama
-          }}
+# Settings for the whole run, passed to every estimator that accepts them
+RUN_WIDE = ("use_cuda", "save_path", "load_path")
 
 
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(
-        description="Train a classifier and predict on a held-out split."
+        description="Train a classifier or voting ensemble and predict on a held-out split."
     )
+
+    #TODO: Add config flag which takes in an experiment config, to replace all cli arguments
 
     # Data selection
     p.add_argument("--language", choices=list(RAW_DATA_DICT), default="EN")
@@ -44,78 +52,161 @@ def parse_args() -> argparse.Namespace:
         "--sample", type=int, default=None, help="Use only N rows (quick debugging)."
     )
 
-    # Model (settings left unset use the chosen model class's defaults)
-    p.add_argument("--model", choices=list(MODELS), default="llama")
-    p.add_argument("--model-type", default=None, help="HF checkpoint name or path.")
-    p.add_argument("--epochs", type=int, default=None)
-    p.add_argument("--lr", type=float, default=None)
-    p.add_argument("--batch-size", type=int, default=None)
-    p.add_argument("--max-seq-length", type=int, default=None)
-    p.add_argument("--use-cuda", action="store_true")
+    # Single model
+    p.add_argument("--model", choices=list(ESTIMATORS), default="llama")
     p.add_argument(
         "--params-file",
         type=Path,
         default=None,
-        help="best_params.json from tune.py; options given here override it.",
+        help="best_params.json from tune.py; --set values override it.",
     )
+
+    # Ensemble (enabled by --voting)
+    p.add_argument(
+        "--voting",
+        choices=["hard", "soft"],
+        default=None,
+        help="Train a voting ensemble of the --estimator entries instead of --model.",
+    )
+    p.add_argument(
+        "--estimator",
+        action="append",
+        default=[],
+        metavar="NAME=TYPE[:PARAMS_FILE]",
+        help=f"Ensemble member (repeatable). TYPE is one of {list(ESTIMATORS)}.",
+    )
+    p.add_argument(
+        "--weights", nargs="+", type=float, default=None, help="One weight per --estimator."
+    )
+
+    # Settings
+    p.add_argument(
+        "--set",
+        action="append",
+        default=[],
+        metavar="KEY=VALUE",
+        help="Estimator setting (repeatable). Ensemble: NAME__KEY=VALUE.",
+    )
+    p.add_argument("--use-cuda", action="store_true")
     p.add_argument("--save-path", default=None, help="Directory to save the model.")
     p.add_argument(
         "--load-path", default=None, help="Load a saved model instead of training."
     )
 
-    # Llama only
-    p.add_argument("--r", type=int, default=None, help="LoRA rank (llama only).")
-    p.add_argument(
-        "--load-in-4bit",
-        action=argparse.BooleanOptionalAction,
-        default=None,
-        help="QLoRA (llama only, needs CUDA; on by default, --no-load-in-4bit to disable).",
-    )
-
     args = p.parse_args()
-    if args.model != "llama" and (args.r is not None or args.load_in_4bit):
-        p.error("--r and --load-in-4bit only apply to --model llama")
+    if args.voting is None and (args.estimator or args.weights):
+        p.error("--estimator and --weights need --voting")
+    if args.voting is not None:
+        if not args.estimator:
+            p.error("--voting needs at least one --estimator")
+        if args.params_file is not None:
+            p.error("with --voting, give params files as --estimator NAME=TYPE:PARAMS_FILE")
+        if args.weights is not None and len(args.weights) != len(args.estimator):
+            p.error("--weights needs one value per --estimator")
     return args
 
 
-def load_params_file(args: argparse.Namespace) -> dict:
-    """Read tuned model settings and check they were tuned for this setup."""
-    if args.params_file is None:
-        return {}
-    tuned = json.loads(args.params_file.read_text())
-    if tuned["model"] != args.model:
-        raise SystemExit(
-            f"{args.params_file} was tuned for --model {tuned['model']}, not {args.model}"
-        )
+def parse_value(raw: str) -> Any:
+    """'3e-5' -> 3e-05, 'False' -> False, '(1, 2)' -> (1, 2); anything else stays a string."""
+    try:
+        return ast.literal_eval(raw)
+    except (ValueError, SyntaxError):
+        return raw
+
+
+def parse_set(items: list[str]) -> dict[str, Any]:
+    out = {}
+    for item in items:
+        key, sep, raw = item.partition("=")
+        if not sep or not key:
+            raise SystemExit(f"--set expects KEY=VALUE, got {item!r}")
+        out[key] = parse_value(raw)
+    return out
+
+
+def parse_estimator(item: str) -> dict[str, Any]:
+    """'bert=bert:path/best_params.json' -> spec dict for build_ensemble."""
+    name, sep, rest = item.partition("=")
+    type_, _, params_file = rest.partition(":")
+    if not sep or not name or not type_:
+        raise SystemExit(f"--estimator expects NAME=TYPE[:PARAMS_FILE], got {item!r}")
+    return {"name": name, "type": type_, "params_file": params_file or None, "params": {}}
+
+
+def check_params_file(spec: dict[str, Any], args: argparse.Namespace) -> None:
+    """Fail if the file was tuned for another model, warn if for other data."""
+    if spec["params_file"] is None:
+        return
+    try:
+        tuned = load_tuned(spec["params_file"], spec["type"])
+    except ValueError as e:
+        raise SystemExit(str(e))
     for key, ours in [
         ("language", args.language),
         ("input", args.input),
         ("target", args.target),
-        ("test_size", args.test_size),
     ]:
         if tuned.get(key) != ours:
-            print(f"[params] warning: tuned with {key}={tuned.get(key)!r}, running {ours!r}")
-    print(f"[params] {args.params_file}: {tuned['params']}")
-    return dict(tuned["params"])
+            print(
+                f"[params] warning: {spec['params_file']} tuned with "
+                f"{key}={tuned.get(key)!r}, running {ours!r}"
+            )
 
 
-def build_model(args: argparse.Namespace):
-    kwargs = load_params_file(args)
-    cli = {
-        "model_type": args.model_type,
-        "learning_rate": args.lr,
-        "training_epochs": args.epochs,
-        "train_batch_size": args.batch_size,
-        "max_seq_length": args.max_seq_length,
-        "use_cuda": args.use_cuda,
+def add_run_settings(spec: dict[str, Any], args: argparse.Namespace, subdir: str | None) -> None:
+    """Pass --use-cuda/--save-path/--load-path to estimators that accept them.
+
+    --set values win. In an ensemble each member saves/loads in its own subfolder.
+    """
+    accepted = ESTIMATORS[spec["type"]]().get_params()
+    run = {
+        "use_cuda": True if args.use_cuda else None,
         "save_path": args.save_path,
         "load_path": args.load_path,
     }
-    if args.model == "llama":
-        cli.update(r=args.r, load_in_4bit=args.load_in_4bit)
-    # Options given on the command line override the params file
-    kwargs.update({k: v for k, v in cli.items() if v is not None})
-    return MODELS[args.model](**kwargs)
+    for key in RUN_WIDE:
+        value = run[key]
+        if value is None:
+            continue
+        if key not in accepted:
+            if key != "use_cuda":
+                print(f"[params] note: {spec.get('name', spec['type'])} has no {key}; ignored")
+            continue
+        if subdir is not None and key in ("save_path", "load_path"):
+            value = str(Path(value) / subdir)
+        spec["params"].setdefault(key, value)
+
+
+def build_model(args: argparse.Namespace) -> tuple[Any, str]:
+    """Return the estimator and a short label for logs and file names."""
+    overrides = parse_set(args.set)
+
+    if args.voting is None:
+        spec = {"type": args.model, "params_file": args.params_file, "params": overrides}
+        check_params_file(spec, args)
+        add_run_settings(spec, args, subdir=None)
+        return build_estimator(spec["type"], spec["params_file"], spec["params"]), args.model
+
+    specs = [parse_estimator(item) for item in args.estimator]
+    by_name = {spec["name"]: spec for spec in specs}
+    for key, value in overrides.items():
+        name, sep, param = key.partition("__")
+        if not sep or name not in by_name:
+            raise SystemExit(
+                f"--set {key}: with --voting use NAME__KEY, NAME one of {list(by_name)}"
+            )
+        by_name[name]["params"][param] = value
+    for spec in specs:
+        if spec["type"] not in ESTIMATORS:
+            raise SystemExit(
+                f"--estimator {spec['name']}: unknown type {spec['type']!r}; "
+                f"choose from {list(ESTIMATORS)}"
+            )
+        check_params_file(spec, args)
+        add_run_settings(spec, args, subdir=spec["name"])
+
+    label = f"{args.voting}-{'+'.join(by_name)}"
+    return build_ensemble(specs, voting=args.voting, weights=args.weights), label
 
 
 def main() -> None:
@@ -133,27 +224,28 @@ def main() -> None:
     )
 
     # 2. Train (or load) the model
-    model = build_model(args)
-    print(f"[model] {args.model} | {model.model_type}")
+    model, label = build_model(args)
+    print(f"[model] {label} | {model}")
     model.fit(X_train, y_train)
 
-    # 3. Predict
-    proba = model.predict_proba(X_test)
+    # 3. Predict (hard voting has no probabilities)
     y_pred = model.predict(X_test)
+    proba = model.predict_proba(X_test) if hasattr(model, "predict_proba") else None
 
     print(classification_report(y_test, y_pred, zero_division=0))
     print(f"[eval] macro-F1 = {f1_score(y_test, y_pred, average='macro'):.4f}")
 
     # 4. Save predictions
     out = pd.DataFrame({"text": X_test, "gold": y_test, "pred": y_pred})
-    for i, c in enumerate(model.classes_):
-        out[f"p_{c}"] = proba[:, i]
+    if proba is not None:
+        for i, c in enumerate(model.classes_):
+            out[f"p_{c}"] = proba[:, i]
 
     out_dir = P_OUT / "predictions"
     out_dir.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     out_path = (
-        out_dir / f"{args.model}_{args.language}_{'+'.join(args.input)}_{args.target}_{stamp}.csv"
+        out_dir / f"{label}_{args.language}_{'+'.join(args.input)}_{args.target}_{stamp}.csv"
     )
     out.to_csv(out_path, index=False)
     print(f"[save] predictions -> {out_path}")

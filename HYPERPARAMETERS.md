@@ -12,14 +12,13 @@ Both classes are sklearn-style wrappers around `AutoModelForSequenceClassificati
 
 | Hyperparameter | Default | Notes |
 |---|---|---|
-| `model_type` | `unsloth/Meta-Llama-3.1-8B-bnb-4bit` | Llama 3.1 8B (base, not instruct), pre-quantized to 4-bit NF4 |
+| `model_type` | `unsloth/Meta-Llama-3.1-8B-bnb-4bit` | Llama 3.1 8B (base, not instruct), pre-quantized to 4-bit NF4. A pre-quantized checkpoint trains with QLoRA (needs CUDA); a normal one with plain LoRA |
 | `learning_rate` | `2e-4` | |
 | `training_epochs` | `1` | |
 | `max_seq_length` | `256` | tokens; longer inputs are truncated |
 | `train_batch_size` | `8` | per device |
 | `gradient_accumulation_steps` | `1` | effective batch size = 8 |
 | `weight_decay` | `0.01` | |
-| `load_in_4bit` | `True` | QLoRA; needs CUDA |
 | `r` (LoRA rank) | `16` | |
 | `lora_alpha` | `16` | scaling alpha/r = 1 |
 | `lora_dropout` | `0.05` | |
@@ -93,7 +92,7 @@ Note: `target` (subtask C) is treated as a single-label problem here, with each 
 | Split | the same 30% test rows as `pipeline.py` are held out. The other 70% are split 80/20 (`--dev-size 0.2`) into train/dev, stratified, seed 42 |
 | Objective | dev macro-F1 |
 | Threshold | for binary targets, tuned on dev for each trial over 0.05–0.95 in steps of 0.01. The best value is saved with the params |
-| Not tuned | `model_type`, `max_seq_length`, `load_in_4bit`, and the Llama `train_batch_size` |
+| Not tuned | `model_type`, `max_seq_length`, and the Llama `train_batch_size` |
 | Out-of-memory trials | pruned |
 | Output | `outputs/tuning/<model>_<lang>_<inputs>_<target>/` with `study.db`, `trials.csv`, `best_params.json` |
 
