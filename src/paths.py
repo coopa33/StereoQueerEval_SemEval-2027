@@ -14,4 +14,5 @@ RAW_DATA_DICT = {
     "EN": "StereoQueerEval_EN_training.tsv",
     "NL": "StereoQueerEval_NL_training.tsv",
     "IT": "StereoQueerEval_IT_training.tsv",
+    "FA": "StereoQueerEval_Fa_development.tsv"
 }
