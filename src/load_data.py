@@ -6,28 +6,11 @@ import pandas as pd
 from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import MultiLabelBinarizer
 
-from globals import INPUTS, TARGET_LABELS, TARGETS, TARGET_CLASSES, IDENTITY_CLASSES
+from globals import INPUTS, TARGETS, TARGET_CLASSES, IDENTITY_CLASSES
 from paths import P_RAW, RAW_DATA_DICT
 from task_c_evaluation import parse_label
 
 
-def decode_target(proba: np.ndarray, threshold: float = 0.5) -> np.ndarray:
-    """Probabilities over TARGET_LABELS -> valid indicator matrix.
-
-    Scope: the likelier of group/individual. Identities: those >= threshold
-    (capped at the row max, so at least one is always picked).
-    """
-    Y = np.zeros(proba.shape, dtype=int)
-    Y[np.arange(len(proba)), proba[:, :2].argmax(axis=1)] = 1
-    ids = proba[:, 2:]
-    Y[:, 2:] = ids >= np.minimum(threshold, ids.max(axis=1, keepdims=True))
-    return Y
-
-
-def target_strings(Y: np.ndarray) -> np.ndarray:
-    """Transform indicator matrix over TARGET_LABELS to 'group_identity(ies)' strings."""
-    names = np.array(TARGET_LABELS)
-    return np.array([f"{names[r[:2].argmax()]}_{','.join(names[2:][r[2:] == 1])}" for r in Y])
 
 
 class DataSelector:
@@ -66,7 +49,7 @@ class DataSelector:
         language: str,
         input_col: str | Sequence[str] = "yt_comment",
         target_col: str = "stereotype",
-    ) -> tuple[np.ndarray, np.ndarray]:
+    ):
         """Return (X, y) for a language / input / target combination.
 
         `input_col` can be one column or several. With several, the fields are
@@ -99,7 +82,8 @@ class DataSelector:
 
             # create group array and multi-label binary arrays
             y_groups = groups.astype(str).to_numpy()
-            y_identities = y_identities = MultiLabelBinarizer(classes=IDENTITY_CLASSES).fit_transform(identities)
+            self.mlb_ = MultiLabelBinarizer(classes=IDENTITY_CLASSES)
+            y_identities = self.mlb_.fit_transform(identities)
 
         else:
             y = df[target_col].astype(str).to_numpy()
