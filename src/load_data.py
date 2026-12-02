@@ -6,8 +6,9 @@ import pandas as pd
 from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import MultiLabelBinarizer
 
-from globals import INPUTS, TARGET_LABELS, TARGETS
+from globals import INPUTS, TARGET_LABELS, TARGETS, TARGET_CLASSES, IDENTITY_CLASSES
 from paths import P_RAW, RAW_DATA_DICT
+from task_c_evaluation import parse_label
 
 
 def decode_target(proba: np.ndarray, threshold: float = 0.5) -> np.ndarray:
@@ -24,7 +25,7 @@ def decode_target(proba: np.ndarray, threshold: float = 0.5) -> np.ndarray:
 
 
 def target_strings(Y: np.ndarray) -> np.ndarray:
-    """Indicator matrix over TARGET_LABELS -> 'group_l,g' strings."""
+    """Transform indicator matrix over TARGET_LABELS to 'group_identity(ies)' strings."""
     names = np.array(TARGET_LABELS)
     return np.array([f"{names[r[:2].argmax()]}_{','.join(names[2:][r[2:] == 1])}" for r in Y])
 
@@ -45,6 +46,12 @@ class DataSelector:
         self.raw_data_dict = raw_data_dict
         self.data_dir = data_dir
 
+    def _groups_identities_subtask_c(self, series: pd.Series):
+        parsed = series[series != "none"].map(parse_label)
+        groups = parsed.map(lambda x: x[0])
+        identities = parsed.map(lambda x: x[1])
+        return groups, identities 
+    
     def load_frame(self, language: str) -> pd.DataFrame:
         """Load the full training TSV for one language."""
         if language not in self.raw_data_dict:
@@ -69,6 +76,7 @@ class DataSelector:
         For `target`, rows with `none` (non-hateful) are dropped and y is an
         indicator matrix over TARGET_LABELS.
         """
+        # Concatenate if necessary, handle incorrect input selection
         cols = [input_col] if isinstance(input_col, str) else list(input_col)
         unknown = [c for c in cols if c not in INPUTS]
         if unknown:
@@ -78,12 +86,21 @@ class DataSelector:
 
         df = self.load_frame(language)
         df = df.dropna(subset=cols + [target_col])
+
+        
         if target_col == "target":
+            # If subtask C, remove rows with "none" and create group and identity target labels
             df = df.loc[df[target_col] != "none"]
-            # 'group_l,g' -> ['group', 'l', 'g'] -> indicator row
-            y = MultiLabelBinarizer(classes=TARGET_LABELS).fit_transform(
-                df[target_col].str.split("[_,]", regex=True)
-            )
+            groups, identities = self._groups_identities_subtask_c(df["target"])
+
+            # Make sure that labels are ordered according to indices in X
+            groups = groups.reindex(df.index)
+            identities = identities.reindex(df.index)
+
+            # create group array and multi-label binary arrays
+            y_groups = groups.astype(str).to_numpy()
+            y_identities = y_identities = MultiLabelBinarizer(classes=IDENTITY_CLASSES).fit_transform(identities)
+
         else:
             y = df[target_col].astype(str).to_numpy()
 
@@ -93,6 +110,11 @@ class DataSelector:
             X = df[cols].astype(str).apply(
                 lambda row: "\n".join(f"{c}: {row[c]}" for c in cols), axis=1
             )
+        
+        if target_col == "target":
+            # For multi-label, return group and identity label arrays for 2-step classification
+            return X.to_numpy(), y_groups, y_identities
+        
         return X.to_numpy(), y
 
 

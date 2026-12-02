@@ -3,6 +3,7 @@ name = "my_project"
 version = "0.1.0"
 dependencies = [
     "bitsandbytes>=0.50.2",
+    "dataframe-image>=0.2.7",
     "datasets>=5.2.0",
     "optuna>=5.1.0",
     "pandas>=3.1.1",
