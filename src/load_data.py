@@ -143,9 +143,24 @@ def subsample(
     return X[idx], y[idx]
 
 if __name__ == "__main__":
+    # Subtask A and B data selection test
     selector = DataSelector()
     X, y = selector.select(
         language="EN", input_col="yt_comment", target_col="stereotype"
     )
     print(X.shape, y.shape, np.unique(y, return_counts=True))
     print(X[0])
+
+    # Subtask C data selection test
+    X, y_group, y_identity = selector.select(language="EN", input_col="yt_comment", target_col="target")
+    X_train, X_test, y_train, y_test = split_data(X, y_group, test_size=0.2, seed=42, multi_label=False)
+    print(y_train)
+    print(f"Length of group label training vector: {len(y_train)}")
+    print(f"Length of group label test vector: {len(y_test)}")
+
+    X_train, X_test, y_train, y_test = split_data(X, y_identity, test_size=0.2, seed=42, multi_label=True)
+    print(y_train)
+    print(y_train)
+    print(f"Length of identity label training vector: {len(y_train)}")
+    print(f"Length of identity label test vector: {len(y_test)}")
+
