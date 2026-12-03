@@ -9,6 +9,8 @@ from sklearn.preprocessing import MultiLabelBinarizer
 from globals import INPUTS, TARGETS, TARGET_CLASSES, IDENTITY_CLASSES
 from paths import P_RAW, RAW_DATA_DICT
 from task_c_evaluation import parse_label
+from iterstrat.ml_stratifiers import MultilabelStratifiedShuffleSplit
+
 
 
 
@@ -104,13 +106,19 @@ class DataSelector:
 
 
 def split_data(
-    X: np.ndarray, y: np.ndarray, test_size: float, seed: int
+    X: np.ndarray, y: np.ndarray, test_size: float, seed: int, multi_label: bool = False
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Train/test split, stratified by label when every class has >= 2 rows.
 
-    Multi-label y is stratified by its first column (group vs individual). Used by both `pipeline.py` and `tune.py`, so with the same `test_size` and
-    `seed` they hold out exactly the same test rows.
+    Multi-label y is stratified using iterated stratification. Used by both `pipeline.py` and `tune.py`, so with the same `test_size` and
+    `seed` the specified stratification type will hold out exactly the same test rows.
     """
+    if multi_label:
+        msss = MultilabelStratifiedShuffleSplit(n_splits=1, test_size=test_size, random_state=seed)
+        idx_train, idx_test = next(msss.split(X, y))
+        X_train, X_test, y_train, y_test = X[idx_train], X[idx_test], y[idx_train], y[idx_test]
+        return X_train, X_test, y_train, y_test
+    
     strat = y[:, 0] if y.ndim == 2 else y
     _, counts = np.unique(strat, return_counts=True)
     stratify = strat if counts.min() >= 2 else None
