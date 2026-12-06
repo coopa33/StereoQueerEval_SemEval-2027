@@ -28,7 +28,7 @@ import pandas as pd
 from sklearn.metrics import classification_report, f1_score
 
 from estimators import ESTIMATORS, build_ensemble, build_estimator, load_tuned
-from globals import INPUTS, SEED, TARGET_LABELS, TARGETS
+from globals import INPUTS, SEED, TARGET_LABELS, TASKS
 from load_data import DataSelector, decode_target, split_data, subsample, target_strings
 from metrics import calculate_task_c_metrics
 from paths import P_OUT, RAW_DATA_DICT
@@ -44,7 +44,7 @@ def parse_args() -> argparse.Namespace:
     # Data selection
     p.add_argument("--language", choices=list(RAW_DATA_DICT), default="EN")
     p.add_argument("--input", nargs="+", choices=INPUTS, default=["yt_comment"])
-    p.add_argument("--target", choices=TARGETS, default="stereotype")
+    p.add_argument("--target", choices=TASKS, default="stereotype")
     p.add_argument("--test-size", type=float, default=0.2)
     p.add_argument(
         "--sample", type=int, default=None, help="Use only N rows (quick debugging)."

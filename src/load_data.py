@@ -6,7 +6,7 @@ import pandas as pd
 from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import MultiLabelBinarizer
 
-from globals import INPUTS, TARGETS, TARGET_CLASSES, IDENTITY_CLASSES
+from globals import INPUTS, TASKS, TARGET_CLASSES, IDENTITY_CLASSES
 from paths import P_RAW, RAW_DATA_DICT
 from task_c_evaluation import parse_label
 from iterstrat.ml_stratifiers import MultilabelStratifiedShuffleSplit
@@ -66,8 +66,8 @@ class DataSelector:
         unknown = [c for c in cols if c not in INPUTS]
         if unknown:
             raise ValueError(f"Unknown input column(s) {unknown}; choose from {INPUTS}")
-        if target_col not in TARGETS:
-            raise ValueError(f"Unknown target {target_col!r}; choose from {TARGETS}")
+        if target_col not in TASKS:
+            raise ValueError(f"Unknown target {target_col!r}; choose from {TASKS}")
 
         df = self.load_frame(language)
         df = df.dropna(subset=cols + [target_col])

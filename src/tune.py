@@ -24,7 +24,7 @@ import optuna
 import torch
 from sklearn.metrics import f1_score
 
-from globals import INPUTS, SEED, TARGETS
+from globals import INPUTS, SEED, TASKS
 from load_data import DataSelector, split_data, subsample
 from models import Bert, Llama
 from paths import P_OUT, RAW_DATA_DICT
@@ -81,7 +81,7 @@ def parse_args() -> argparse.Namespace:
     # Data selection (must match the later pipeline.py run)
     p.add_argument("--language", choices=list(RAW_DATA_DICT), default="EN")
     p.add_argument("--input", nargs="+", choices=INPUTS, default=["yt_comment"])
-    p.add_argument("--target", choices=TARGETS, default="stereotype")
+    p.add_argument("--target", choices=TASKS, default="stereotype")
     p.add_argument(
         "--test-size", type=float, default=0.3, help="Held out, never used here."
     )
