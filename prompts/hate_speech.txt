@@ -1,0 +1,10 @@
+The following is a YouTube comment posted under a news video about LGBTQIA+ topics.
+
+Comment: {text}
+
+Is the comment hateful towards LGBTQIA+ people?
+- explicit: openly hateful, for example insults, slurs, threats or dehumanising language
+- implicit: hateful in an indirect way, for example through irony, sarcasm, coded language or insinuation
+- no: not hateful, neutral or supportive
+Answer with one word: explicit, implicit or no.
+Answer:
