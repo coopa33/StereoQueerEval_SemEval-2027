@@ -111,30 +111,31 @@ def calculate_task_c_metrics(reference_labels, predicted_labels):
     }
 
 
-# Example usage
-reference_labels = [
-    "group_l,g",
-    "individual_b",
-    "group_l",
-    "individual_t,q",
-]
+if __name__ == "__main__":
+    # Example usage
+    reference_labels = [
+        "group_l,g",
+        "individual_b",
+        "group_l",
+        "individual_t,q",
+    ]
 
-predicted_labels = [
-    "group_l",
-    "individual_b",
-    "group_g",
-    "individual_t",
-]
+    predicted_labels = [
+        "group_l",
+        "individual_b",
+        "group_g",
+        "individual_t",
+    ]
 
-task_c_metrics = calculate_task_c_metrics(
-    reference_labels,
-    predicted_labels,
-)
+    task_c_metrics = calculate_task_c_metrics(
+        reference_labels,
+        predicted_labels,
+    )
 
-for metric_name, metric_value in task_c_metrics.items():
-    print(f"{metric_name.replace('_', ' ').title():<30} {metric_value:>8.4f}")
+    for metric_name, metric_value in task_c_metrics.items():
+        print(f"{metric_name.replace('_', ' ').title():<30} {metric_value:>8.4f}")
 
-# Output
-# Target Macro F1                  1.0000
-# Identity Macro F1                0.2963
-# Target Identity Macro F1         0.6481
+    # Output
+    # Target Macro F1                  1.0000
+    # Identity Macro F1                0.2963
+    # Target Identity Macro F1         0.6481
