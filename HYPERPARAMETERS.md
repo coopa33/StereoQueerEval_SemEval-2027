@@ -6,9 +6,9 @@ Sources: [src/models.py](src/models.py), [src/pipeline.py](src/pipeline.py), [sr
 
 ## Model classes
 
-Both classes are sklearn-style wrappers around `AutoModelForSequenceClassification` and train with the Hugging Face `Trainer`.
+Both classes are sklearn-style wrappers around `AutoModelForSequenceClassification` (`Llama` with `head="lm"`: `AutoModelForCausalLM`) and train with the Hugging Face `Trainer`.
 
-### `Llama`: decoder + classification head, (Q)LoRA
+### `Llama`: decoder + classification head or LM head, (Q)LoRA
 
 | Hyperparameter | Default | Notes |
 |---|---|---|
@@ -25,15 +25,18 @@ Both classes are sklearn-style wrappers around `AutoModelForSequenceClassificati
 | `eval_batch_size` | `32` | prediction only |
 | `threshold` | `0.5` | binary targets only, applied to P(second class) |
 | `prompt` | `None` | template with a `{text}` placeholder, e.g. `"Text: {text}\nDoes the text contain a stereotype? Answer:"`. Only the text is truncated, so the end of the prompt is always kept. Literal braces must be written `{{` / `}}` |
+| `head` | `"cls"` | `"cls"`: classification head (`score`). `"lm"`: the pretrained LM head (see below). `"lm"` needs a `prompt` and does not support multi-label targets |
+| `verbalizer` | `None` | `head="lm"` only: class → answer word, e.g. `{"no": "no", "yes_implicit": "implicit", "yes_explicit": "explicit"}`. Default: the class names. The words' first tokens must all differ |
 | `use_cuda` | `False` | 4-bit loading fails without `use_cuda=True` (`--use-cuda`) |
 
 Fixed (not configurable):
 
-- **LoRA target modules**: `q_proj`, `k_proj`, `v_proj`, `o_proj`, `gate_proj`, `up_proj`, `down_proj` (all attention and MLP projections). `bias="none"`, `task_type=SEQ_CLS`.
-- **Classification head** (`score`): a new linear layer on the hidden state of the last non-padding token. It is trained in full (PEFT `modules_to_save`) and kept out of 4-bit quantization.
+- **LoRA target modules**: `q_proj`, `k_proj`, `v_proj`, `o_proj`, `gate_proj`, `up_proj`, `down_proj` (all attention and MLP projections). `bias="none"`, `task_type=SEQ_CLS` (`head="lm"`: `CAUSAL_LM`).
+- **Classification head** (`head="cls"`, `score`): a new linear layer on the hidden state of the last non-padding token. It is trained in full (PEFT `modules_to_save`) and kept out of 4-bit quantization.
+- **LM head** (`head="lm"`): the class probabilities are the softmax over the next-token logits, at the last position, of the first token of each class word (with a leading space, as it follows e.g. `Answer:`). Only the last position's logits are computed (`logits_to_keep=1`). Training: cross-entropy on those logits; only LoRA is trained, `lm_head` stays frozen (and is upcast to fp32 by the k-bit preparation, about 1 GB more GPU memory than `head="cls"`). Inputs are left-padded, with `position_ids` counted from the first real token.
 - **Quantization**: the checkpoint's own settings (NF4). The compute dtype is bf16 on GPUs that support it in hardware (Ampere and newer), otherwise fp16. With a checkpoint that is not pre-quantized: NF4, double quantization, same compute dtype.
 - **k-bit preparation**: with 4-bit, `prepare_model_for_kbit_training` runs first. This turns on gradient checkpointing and upcasts the parameters that are not quantized to fp32.
-- **Saved model**: the LoRA adapter and head only. Loading puts them back on top of `model_type`.
+- **Saved model**: the LoRA adapter and head only (`head="lm"`: the adapter only). Loading puts them back on top of `model_type`. `prompt`, `head` and `verbalizer` are not saved: pass the same values when loading. A `head` that does not match the saved adapter raises an error.
 
 ### `Bert`: encoder, full fine-tuning
 
@@ -61,14 +64,15 @@ All weights are trained (no LoRA). The saved model is the full model.
 | Warmup | 3% of total steps (`warmup_steps=0.03`) |
 | Mixed precision | bf16 if the GPU supports it in hardware, otherwise fp16; fp32 on CPU |
 | Batching | `group_by_length` (texts of similar length are batched together), dynamic padding |
-| Tokenizer | right padding; `pad_token = eos_token` if the tokenizer has none |
+| Tokenizer | right padding (`Llama` with `head="lm"`: left); `pad_token = eos_token` if the tokenizer has none |
 | Truncation | at `max_seq_length` (`Llama` with a `prompt`: the text only, the prompt's tokens come on top) |
 | Checkpointing | none during training (`save_strategy="no"`) |
 | Seed | `42` (`SEED` in `globals.py`, used for the Trainer, data splits, subsampling and Optuna) |
 | Class weighting | none (plain cross-entropy) |
+| Gradient accumulation | the loss is divided by the accumulation steps (also for the custom loss of `head="lm"`) |
 | Early stopping / validation during training | none |
 
-**Prediction**: softmax over the logits. For binary targets the label is `P(second class) >= threshold`, with classes in sorted order (for `stereotype`: `no`, `yes`, so the threshold is on P(`yes`)). For targets with more classes, argmax.
+**Prediction**: softmax over the logits (`head="lm"`: over the class words' logits). For binary targets the label is `P(second class) >= threshold`, with classes in sorted order (for `stereotype`: `no`, `yes`, so the threshold is on P(`yes`)). For targets with more classes, argmax.
 
 ## Data and evaluation
 

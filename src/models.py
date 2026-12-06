@@ -1,11 +1,14 @@
+from collections.abc import Callable
 from typing import Any
 import gc
 
 import numpy as np
 import torch
+import torch.nn.functional as F
 from datasets import Dataset
 from peft import (
     LoraConfig,
+    PeftConfig,
     PeftModel,
     TaskType,
     get_peft_model,
@@ -16,8 +19,10 @@ from sklearn.utils.multiclass import check_classification_targets, unique_labels
 from sklearn.utils.validation import check_is_fitted
 from transformers import (
     AutoConfig,
+    AutoModelForCausalLM,
     AutoModelForSequenceClassification,
     AutoTokenizer,
+    BatchEncoding,
     DataCollatorWithPadding,
     Trainer,
     TrainingArguments,
@@ -69,6 +74,22 @@ class _HFClassifier(ClassifierMixin, BaseEstimator):
         """Load a model saved by `_train` from `load_path`."""
         return self._load_base_model(self.load_path, tokenizer)
 
+    def _auto_model(self):
+        """The `AutoModel...` class to load the checkpoint with."""
+        return AutoModelForSequenceClassification
+
+    def _collate(self, features):
+        """Pad a batch (list of examples or dict of lists); used for training and prediction."""
+        return DataCollatorWithPadding(self.tokenizer_)(features)
+
+    def _logits(self, outputs):
+        """Class logits from the model outputs, shape (batch, n_classes)."""
+        return outputs.logits
+
+    def _loss_func(self) -> Callable | None:
+        """Custom `Trainer` loss, or None for the model's own loss."""
+        return None
+
     # ------------------------------------------------------------------ helpers
 
     def _cuda(self) -> bool:
@@ -101,14 +122,14 @@ class _HFClassifier(ClassifierMixin, BaseEstimator):
             problem_type="multi_label_classification" if self.multi_label_ else None,
         )
         load_kwargs = self._load_kwargs(config)  # before from_pretrained: may edit config
-        model = AutoModelForSequenceClassification.from_pretrained(
+        model = self._auto_model().from_pretrained(
             name,
             config=config,
-            # Re-initialise the head if the checkpoint has one with another size
+            # Re-initialise the head if the checkpoint has one with another size (cls head)
             ignore_mismatched_sizes=True,
             **load_kwargs,
         )
-        # Decoders need this to find the last non-pad token in each sequence
+        # Decoders need this to find the last non-pad token in each sequence (cls head)
         model.config.pad_token_id = tokenizer.pad_token_id
         return model
 
@@ -177,13 +198,18 @@ class _HFClassifier(ClassifierMixin, BaseEstimator):
             use_cpu=not cuda,
         )
 
+        loss_func = self._loss_func()
         trainer = Trainer(
             model=model,
             args=args,
             train_dataset=ds,
             processing_class=tokenizer,
-            data_collator=DataCollatorWithPadding(tokenizer),
+            data_collator=self._collate,
+            compute_loss_func=loss_func,
         )
+        if loss_func is not None:
+            # A custom loss is assumed to be scaled for gradient accumulation already; ours is a per-batch mean
+            trainer.loss_is_scaled_for_ga = False
         trainer.train()
 
         self.model_ = model
@@ -222,9 +248,9 @@ class _HFClassifier(ClassifierMixin, BaseEstimator):
 
         probs = []
         for s in range(0, len(ds), self.eval_batch_size):
-            batch = self.tokenizer_.pad(ds[s : s + self.eval_batch_size], return_tensors="pt")
-            batch = {k: v.to(device) for k, v in batch.items()}
-            logits = self.model_(**batch).logits.float()
+            # BatchEncoding.to moves the tensors and leaves non-tensors (logits_to_keep) as is
+            batch = BatchEncoding(self._collate(ds[s : s + self.eval_batch_size])).to(device)
+            logits = self._logits(self.model_(**batch)).float()
             p = torch.sigmoid(logits) if self.multi_label_ else torch.softmax(logits, dim=-1)
             probs.append(p.cpu().numpy())
         return np.concatenate(probs, axis=0)
@@ -249,6 +275,18 @@ class Llama(_HFClassifier):
     head is trained fully (PEFT `modules_to_save`,
     set automatically by TaskType.SEQ_CLS). `save_path` stores only the adapter
     and head; loading puts them back on top of `model_type`.
+
+    With `head="lm"` the pretrained LM head is used instead: the class
+    probabilities are the softmax over the next-token logits, at the last
+    position, of the first token of each class word (e.g. " no" / " yes"), so
+    `prompt` should end with a cue like "Answer:". The class words are the class
+    names, or `verbalizer` (class -> word) for names that are not natural answers
+    or share a first token (e.g. yes_implicit / yes_explicit). Training uses cross-entropy
+    on those logits. Inputs are left-padded so the last position is always a
+    real token.
+
+    `prompt`, `head` and `verbalizer` are not saved with the adapter: pass the
+    same values with `load_path` as for training (a wrong `head` raises an error).
     """
 
     _output_name = "llama_cls"
@@ -269,6 +307,8 @@ class Llama(_HFClassifier):
         eval_batch_size: int = 32,
         threshold: float = 0.5,
         prompt: str | None = None,
+        head: str = "cls",  # "cls" (score head) or "lm" (yes/no next-token logits)
+        verbalizer: dict[str, str] | None = None,  # head="lm": class -> answer word
         save_path: str | None = None,
         load_path: str | None = None,
         use_cuda: bool = False,
@@ -286,9 +326,53 @@ class Llama(_HFClassifier):
         self.eval_batch_size = eval_batch_size
         self.threshold = threshold
         self.prompt = prompt
+        self.head = head
+        self.verbalizer = verbalizer
         self.save_path = save_path
         self.load_path = load_path
         self.use_cuda = use_cuda
+
+    def fit(self, X, y):
+        if self.head == "lm" and np.ndim(y) == 2:
+            raise ValueError('head="lm" does not support multi-label y; use head="cls".')
+        return super().fit(X, y)
+
+    def _auto_model(self):
+        return AutoModelForCausalLM if self.head == "lm" else AutoModelForSequenceClassification
+
+    def _load_tokenizer(self, name: str):
+        tokenizer = super()._load_tokenizer(name)
+        if self.head == "lm":
+            # With logits_to_keep=1 only the last position is computed: it must not be a pad
+            tokenizer.padding_side = "left"
+        return tokenizer
+
+    def _collate(self, features):
+        batch = super()._collate(features)
+        if self.head == "lm":
+            # Number positions from each text's first real token, as generate() does with left
+            # padding: RoPE is shift-invariant in theory, but this keeps half-precision results
+            # independent of the padding
+            batch["position_ids"] = (batch["attention_mask"].cumsum(-1) - 1).clamp(min=0)
+            # A forward() argument, not data: the Trainer only passes the batch to the model
+            batch["logits_to_keep"] = 1
+        return batch
+
+    def _label_token_ids(self) -> list[int]:
+        """First token of each class word, as it follows the prompt (with a leading space)."""
+        words = self.verbalizer or {c: c for c in self.classes_}
+        return [self.tokenizer_.encode(f" {words[c]}", add_special_tokens=False)[0] for c in self.classes_]
+
+    def _logits(self, outputs):
+        if self.head == "cls":
+            return outputs.logits
+        return outputs.logits[:, -1, self._label_token_ids()]
+
+    def _loss_func(self):
+        if self.head == "cls":
+            return None
+        # Cross-entropy over the label-word logits; ignores the Trainer's extra kwargs (num_items_in_batch)
+        return lambda outputs, labels, **_: F.cross_entropy(self._logits(outputs).float(), labels)
 
     def _load_kwargs(self, config) -> dict[str, Any]:
         """Pre-quantized checkpoints (e.g. unsloth/*-bnb-4bit) load in 4-bit on the GPU."""
@@ -298,7 +382,7 @@ class Llama(_HFClassifier):
         if not self._cuda():
             raise ValueError(f"{self.model_type} is 4-bit and needs use_cuda=True and a GPU.")
         # The checkpoint only keeps "lm_head" unquantized; the new classification head
-        # ("score") must stay a normal layer too, or its initialisation crashes
+        # ("score", cls head only) must stay a normal layer too, or its initialisation crashes
         qc["llm_int8_skip_modules"] = [*(qc.get("llm_int8_skip_modules") or []), "score"]
         # unsloth assumes bf16; use fp16 on GPUs without real bf16 support (e.g. T4)
         qc["bnb_4bit_compute_dtype"] = str(self._half_dtype()).removeprefix("torch.")
@@ -309,7 +393,7 @@ class Llama(_HFClassifier):
             model = prepare_model_for_kbit_training(model)
 
         lora_config = LoraConfig(
-            task_type=TaskType.SEQ_CLS,
+            task_type=TaskType.CAUSAL_LM if self.head == "lm" else TaskType.SEQ_CLS,
             r=self.r,
             lora_alpha=self.lora_alpha,
             lora_dropout=self.lora_dropout,
@@ -329,6 +413,9 @@ class Llama(_HFClassifier):
     def _load_trained_model(self, tokenizer):
         """Load the base model, then the saved LoRA adapter (+ head) on top."""
         assert self.load_path is not None
+        saved = PeftConfig.from_pretrained(self.load_path).task_type
+        if (saved == TaskType.CAUSAL_LM) != (self.head == "lm"):
+            raise ValueError(f"{self.load_path} holds a {saved} adapter, which does not match head={self.head!r}.")
         base = self._load_base_model(self.model_type, tokenizer)
         return PeftModel.from_pretrained(base, self.load_path)
 
