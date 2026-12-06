@@ -24,9 +24,9 @@ Both classes are sklearn-style wrappers around `AutoModelForSequenceClassificati
 | `lora_dropout` | `0.05` | |
 | `eval_batch_size` | `32` | prediction only |
 | `threshold` | `0.5` | binary targets only, applied to P(second class) |
-| `prompt` | `None` | template with a `{text}` placeholder, e.g. `"Text: {text}\nDoes the text contain a stereotype? Answer:"`. Only the text is truncated, so the end of the prompt is always kept. Literal braces must be written `{{` / `}}` |
+| `prompt` | `None` | `pipeline.py --prompt-file FILE` (final newline stripped). Template with a `{text}` placeholder, e.g. `"Text: {text}\nDoes the text contain a stereotype? Answer:"`. Only the text is truncated, so the end of the prompt is always kept. Literal braces must be written `{{` / `}}` |
 | `head` | `"cls"` | `"cls"`: classification head (`score`). `"lm"`: the pretrained LM head (see below). `"lm"` needs a `prompt` and does not support multi-label targets |
-| `verbalizer` | `None` | `head="lm"` only: class → answer word, e.g. `{"no": "no", "yes_implicit": "implicit", "yes_explicit": "explicit"}`. Default: the class names. The words' first tokens must all differ |
+| `verbalizer` | `None` | `head="lm"` only: class → answer word, e.g. `{"no": "no", "yes_implicit": "implicit", "yes_explicit": "explicit"}`. Default: the class names. The words' first tokens must all differ (an error otherwise). In a voting ensemble the classes are passed on as `0..K-1` in sorted order, so key it by those, e.g. `{0: "no", 1: "yes"}` |
 | `use_cuda` | `False` | 4-bit loading fails without `use_cuda=True` (`--use-cuda`) |
 
 Fixed (not configurable):

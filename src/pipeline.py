@@ -10,6 +10,7 @@ Example:
     python src/pipeline.py --model bert --use-cuda \
         --params-file outputs/tuning/bert_EN_yt_comment_stereotype/best_params.json
     python src/pipeline.py --model tfidf_logreg --set logisticregression__C=10
+    python src/pipeline.py --use-cuda --prompt-file prompts/stereotype.txt --set head=lm
 
     # Ensemble: --estimator NAME=TYPE[:PARAMS_FILE], --set NAME__PARAM=VALUE
     python src/pipeline.py --voting soft --use-cuda \
@@ -84,6 +85,12 @@ def parse_args() -> argparse.Namespace:
         metavar="KEY=VALUE",
         help="Estimator setting (repeatable). Ensemble: NAME__KEY=VALUE.",
     )
+    p.add_argument(
+        "--prompt-file",
+        type=Path,
+        default=None,
+        help="Prompt template with a {text} placeholder, for estimators that take a prompt.",
+    )
     p.add_argument("--use-cuda", action="store_true")
     p.add_argument("--save-path", default=None, help="Directory to save the model.")
     p.add_argument(
@@ -150,13 +157,15 @@ def check_params_file(spec: dict[str, Any], args: argparse.Namespace) -> None:
 
 
 def add_run_settings(spec: dict[str, Any], args: argparse.Namespace, subdir: str | None) -> None:
-    """Pass --use-cuda/--save-path/--load-path to estimators that accept them.
+    """Pass --use-cuda/--prompt-file/--save-path/--load-path to estimators that accept them.
 
     --set values win. In an ensemble each member saves/loads in its own subfolder.
     """
     accepted = ESTIMATORS[spec["type"]]().get_params()
     run = {
         "use_cuda": args.use_cuda or None,
+        # rstrip: a file's final newline would otherwise follow the prompt's cue (e.g. "Answer:")
+        "prompt": args.prompt_file.read_text().rstrip() if args.prompt_file else None,
         "save_path": args.save_path,
         "load_path": args.load_path,
     }
@@ -167,7 +176,7 @@ def add_run_settings(spec: dict[str, Any], args: argparse.Namespace, subdir: str
             if key != "use_cuda":
                 print(f"[params] note: {spec.get('name', spec['type'])} has no {key}; ignored")
             continue
-        if subdir is not None and key != "use_cuda":
+        if subdir is not None and key in ("save_path", "load_path"):
             value = str(Path(value) / subdir)
         spec["params"].setdefault(key, value)
 
@@ -180,7 +189,9 @@ def build_model(args: argparse.Namespace) -> tuple[Any, str]:
         spec = {"type": args.model, "params_file": args.params_file, "params": overrides}
         check_params_file(spec, args)
         add_run_settings(spec, args, subdir=None)
-        return build_estimator(spec["type"], spec["params_file"], spec["params"]), args.model
+        model = build_estimator(spec["type"], spec["params_file"], spec["params"])
+        # Tell LM-head runs apart from cls-head runs in logs and file names
+        return model, f"{args.model}-lm" if model.get_params().get("head") == "lm" else args.model
 
     specs = [parse_estimator(item) for item in args.estimator]
     by_name = {spec["name"]: spec for spec in specs}

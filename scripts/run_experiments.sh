@@ -8,6 +8,7 @@
 #   MODELS="bert" BERT_MODEL_TYPE=roberta-base bash scripts/run_experiments.sh
 #   SAMPLE=200 bash scripts/run_experiments.sh        # quick smoke test
 #   USE_TUNED=1 bash scripts/run_experiments.sh       # use src/tune.py results
+#   MODELS="llama" HEAD=lm PROMPT_FILE=prompts/stereotype.txt bash scripts/run_experiments.sh
 #
 # Each run writes a log to outputs/logs/, the trained model to outputs/models/,
 # and its predictions to outputs/predictions/ (done by src/pipeline.py).
@@ -29,6 +30,8 @@ LR="${LR:-}"                         # defaults: llama 2e-4, bert 2e-5
 BATCH_SIZE="${BATCH_SIZE:-}"         # defaults: llama 8, bert 16
 MAX_SEQ_LENGTH="${MAX_SEQ_LENGTH:-}" # defaults: llama 1024, bert 256
 R="${R:-}"                           # LoRA rank, llama only (default 16)
+HEAD="${HEAD:-}"                     # llama only: cls (default) or lm
+PROMPT_FILE="${PROMPT_FILE:-}"       # llama only: prompt template file with a {text} placeholder
 SAMPLE="${SAMPLE:-}"                 # empty = use all rows
 USE_TUNED="${USE_TUNED:-0}"          # 1 = load outputs/tuning/<run name>/best_params.json
 
@@ -67,9 +70,14 @@ for model in "${MODELS[@]}"; do
         llama)
             MODEL_ARGS=(--model llama --set "model_type=$LLAMA_MODEL_TYPE")
             [[ -n "$R" ]] && MODEL_ARGS+=(--set "r=$R")
+            [[ -n "$HEAD" ]] && MODEL_ARGS+=(--set "head=$HEAD")
+            [[ -n "$PROMPT_FILE" ]] && MODEL_ARGS+=(--prompt-file "$PROMPT_FILE")
+            label="llama"
+            [[ "$HEAD" == "lm" ]] && label="llama-lm"
             ;;
         bert)
             MODEL_ARGS=(--model bert --set "model_type=$BERT_MODEL_TYPE")
+            label="bert"
             ;;
         *)
             echo "Unknown model '$model' (use llama and/or bert)" >&2
@@ -81,7 +89,7 @@ for model in "${MODELS[@]}"; do
         for target in "${TARGETS[@]}"; do
             for input in "${INPUTS[@]}"; do
                 total=$((total + 1))
-                name="${model}_${lang}_${input// /+}_${target}"
+                name="${label}_${lang}_${input// /+}_${target}"
                 log="$LOG_DIR/$name.log"
                 echo "=== [$total] $name  (log: $log)"
 

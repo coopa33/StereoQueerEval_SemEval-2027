@@ -361,7 +361,11 @@ class Llama(_HFClassifier):
     def _label_token_ids(self) -> list[int]:
         """First token of each class word, as it follows the prompt (with a leading space)."""
         words = self.verbalizer or {c: c for c in self.classes_}
-        return [self.tokenizer_.encode(f" {words[c]}", add_special_tokens=False)[0] for c in self.classes_]
+        ids = [self.tokenizer_.encode(f" {words[c]}", add_special_tokens=False)[0] for c in self.classes_]
+        if len(set(ids)) < len(ids):
+            # e.g. yes_implicit / yes_explicit, or the 0/1 labels a VotingClassifier passes on
+            raise ValueError(f"Class words {[str(words[c]) for c in self.classes_]} share a first token; pass a verbalizer.")
+        return ids
 
     def _logits(self, outputs):
         if self.head == "cls":
