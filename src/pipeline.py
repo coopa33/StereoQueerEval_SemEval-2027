@@ -28,9 +28,8 @@ import pandas as pd
 from sklearn.metrics import classification_report, f1_score
 
 from estimators import ESTIMATORS, build_ensemble, build_estimator, load_tuned
-from globals import INPUTS, SEED, TARGET_LABELS, TASKS
-from load_data import DataSelector, decode_target, split_data, subsample, target_strings
-from metrics import calculate_task_c_metrics
+from globals import INPUTS, SEED, TASKS
+from load_data import DataSelector, split_data, subsample
 from paths import P_OUT, RAW_DATA_DICT
 
 
@@ -92,6 +91,8 @@ def parse_args() -> argparse.Namespace:
     )
 
     args = p.parse_args()
+    if args.target == "target":
+        p.error("subtask C (--target target) is not implemented yet")
     if args.voting is None and (args.estimator or args.weights):
         p.error("--estimator and --weights need --voting")
     if args.voting is not None:
@@ -224,22 +225,10 @@ def main() -> None:
 
     # 3. Predict (hard voting has no probabilities)
     proba = model.predict_proba(X_test) if hasattr(model, "predict_proba") else None
-    if y_test.ndim == 2:  # multi-label target
-        # Exactly one scope and at least one identity per row, as the task requires
-        y_pred = decode_target(proba, model.threshold)
-        names = TARGET_LABELS
-        print(classification_report(y_test, y_pred, target_names=names, zero_division=0))
-        y_test, y_pred = target_strings(y_test), target_strings(y_pred)
-        s = calculate_task_c_metrics(y_test, y_pred)
-        print(
-            f"[eval] macro-F1 = {s['target_identity_macro_f1']:.4f} (official subtask C: "
-            f"target {s['target_macro_f1']:.4f}, identity {s['identity_macro_f1']:.4f})"
-        )
-    else:
-        y_pred = model.predict(X_test)
-        names = model.classes_
-        print(classification_report(y_test, y_pred, zero_division=0))
-        print(f"[eval] macro-F1 = {f1_score(y_test, y_pred, average='macro'):.4f}")
+    y_pred = model.predict(X_test)
+    names = model.classes_
+    print(classification_report(y_test, y_pred, zero_division=0))
+    print(f"[eval] macro-F1 = {f1_score(y_test, y_pred, average='macro'):.4f}")
 
     # 4. Save predictions
     out = pd.DataFrame({"text": X_test, "gold": y_test, "pred": y_pred})
