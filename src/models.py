@@ -50,6 +50,7 @@ class _HFClassifier(ClassifierMixin, BaseEstimator):
     weight_decay: float
     eval_batch_size: int
     threshold: float
+    prompt: str | None = None  # only Llama exposes it; Bert keeps None
     save_path: str | None
     load_path: str | None
     use_cuda: bool
@@ -121,12 +122,18 @@ class _HFClassifier(ClassifierMixin, BaseEstimator):
         ds = Dataset.from_dict(data)
         # Use locals, not `self`: `map` pickles the function to fingerprint it,
         # and through `self` that would copy the whole model (self.model_) to RAM
-        tokenizer, max_len = self.tokenizer_, self.max_seq_length
-        return ds.map(
-            lambda b: tokenizer(b["text"], truncation=True, max_length=max_len),
-            batched=True,
-            remove_columns=["text"],
-        )
+        tokenizer, max_len, prompt = self.tokenizer_, self.max_seq_length, self.prompt
+
+        def encode(b):
+            if prompt is None:
+                return tokenizer(b["text"], truncation=True, max_length=max_len)
+            # Truncate only the text, so the end of the prompt (read by the head) is kept;
+            # max_len then counts the text only, the prompt's tokens come on top
+            ids = tokenizer(b["text"], add_special_tokens=False, truncation=True, max_length=max_len)["input_ids"]
+            texts = tokenizer.batch_decode(ids, clean_up_tokenization_spaces=False)
+            return tokenizer([prompt.format(text=t) for t in texts])
+
+        return ds.map(encode, batched=True, remove_columns=["text"])
 
     def _release(self):
         for attr in ("model_", "tokenizer_"):
@@ -252,7 +259,7 @@ class Llama(_HFClassifier):
         model_type: str = "unsloth/Meta-Llama-3.1-8B-bnb-4bit",
         learning_rate: float = 2e-4,
         training_epochs: int = 1,
-        max_seq_length: int = 256,
+        max_seq_length: int = 1024,
         train_batch_size: int = 8,
         gradient_accumulation_steps: int = 1,
         weight_decay: float = 0.01,
@@ -261,6 +268,7 @@ class Llama(_HFClassifier):
         lora_dropout: float = 0.05,
         eval_batch_size: int = 32,
         threshold: float = 0.5,
+        prompt: str | None = None,
         save_path: str | None = None,
         load_path: str | None = None,
         use_cuda: bool = False,
@@ -277,6 +285,7 @@ class Llama(_HFClassifier):
         self.lora_dropout = lora_dropout
         self.eval_batch_size = eval_batch_size
         self.threshold = threshold
+        self.prompt = prompt
         self.save_path = save_path
         self.load_path = load_path
         self.use_cuda = use_cuda

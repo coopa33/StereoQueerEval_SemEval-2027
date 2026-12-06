@@ -15,7 +15,7 @@ Both classes are sklearn-style wrappers around `AutoModelForSequenceClassificati
 | `model_type` | `unsloth/Meta-Llama-3.1-8B-bnb-4bit` | Llama 3.1 8B (base, not instruct), pre-quantized to 4-bit NF4. A pre-quantized checkpoint trains with QLoRA (needs CUDA); a normal one with plain LoRA |
 | `learning_rate` | `2e-4` | |
 | `training_epochs` | `1` | |
-| `max_seq_length` | `256` | tokens; longer inputs are truncated |
+| `max_seq_length` | `1024` | tokens; longer inputs are truncated (with a `prompt`: the text only) |
 | `train_batch_size` | `8` | per device |
 | `gradient_accumulation_steps` | `1` | effective batch size = 8 |
 | `weight_decay` | `0.01` | |
@@ -24,6 +24,7 @@ Both classes are sklearn-style wrappers around `AutoModelForSequenceClassificati
 | `lora_dropout` | `0.05` | |
 | `eval_batch_size` | `32` | prediction only |
 | `threshold` | `0.5` | binary targets only, applied to P(second class) |
+| `prompt` | `None` | template with a `{text}` placeholder, e.g. `"Text: {text}\nDoes the text contain a stereotype? Answer:"`. Only the text is truncated, so the end of the prompt is always kept. Literal braces must be written `{{` / `}}` |
 | `use_cuda` | `False` | 4-bit loading fails without `use_cuda=True` (`--use-cuda`) |
 
 Fixed (not configurable):
@@ -61,7 +62,7 @@ All weights are trained (no LoRA). The saved model is the full model.
 | Mixed precision | bf16 if the GPU supports it in hardware, otherwise fp16; fp32 on CPU |
 | Batching | `group_by_length` (texts of similar length are batched together), dynamic padding |
 | Tokenizer | right padding; `pad_token = eos_token` if the tokenizer has none |
-| Truncation | at `max_seq_length` |
+| Truncation | at `max_seq_length` (`Llama` with a `prompt`: the text only, the prompt's tokens come on top) |
 | Checkpointing | none during training (`save_strategy="no"`) |
 | Seed | `42` (`SEED` in `globals.py`, used for the Trainer, data splits, subsampling and Optuna) |
 | Class weighting | none (plain cross-entropy) |

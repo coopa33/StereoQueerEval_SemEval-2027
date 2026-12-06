@@ -27,7 +27,7 @@ BERT_MODEL_TYPE="${BERT_MODEL_TYPE:-bert-base-cased}"
 EPOCHS="${EPOCHS:-}"                 # defaults: llama 1, bert 3
 LR="${LR:-}"                         # defaults: llama 2e-4, bert 2e-5
 BATCH_SIZE="${BATCH_SIZE:-}"         # defaults: llama 8, bert 16
-MAX_SEQ_LENGTH="${MAX_SEQ_LENGTH:-}" # default: 256
+MAX_SEQ_LENGTH="${MAX_SEQ_LENGTH:-}" # defaults: llama 1024, bert 256
 R="${R:-}"                           # LoRA rank, llama only (default 16)
 SAMPLE="${SAMPLE:-}"                 # empty = use all rows
 USE_TUNED="${USE_TUNED:-0}"          # 1 = load outputs/tuning/<run name>/best_params.json
