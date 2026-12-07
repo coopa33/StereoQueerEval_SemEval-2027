@@ -544,7 +544,8 @@ class _MultiTask(_HFClassifier):
         if self.identity_loss == "bce":
             return F.binary_cross_entropy_with_logits(logits, labels)
 
-        freq = torch.as_tensor(self.identity_freq_, dtype=torch.float32, device=logits.device)
+        # An identity without training examples counts as 1: the loss is undefined for 0 (NaN for every example)
+        freq = torch.as_tensor(self.identity_freq_, dtype=torch.float32, device=logits.device).clamp(min=1)
         # Re-balanced weight: (1/n_i) / sum of 1/n_j over the identities of the example, smoothed
         freq_inv = 1 / freq
         r = freq_inv / (labels * freq_inv).sum(1, keepdim=True)
