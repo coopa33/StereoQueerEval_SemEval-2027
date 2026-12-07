@@ -207,8 +207,12 @@ def build_model(args: argparse.Namespace) -> tuple[Any, str]:
         check_params_file(spec, args)
         add_run_settings(spec, args, subdir=None)
         model = build_estimator(spec["type"], spec["params_file"], spec["params"])
-        # Tell LM-head runs apart from cls-head runs in logs and file names
-        return model, f"{args.model}-lm" if model.get_params().get("head") == "lm" else args.model
+        # Tell LM-head runs and multi-task loss variants apart in logs and file names
+        params = model.get_params()
+        label = f"{args.model}-lm" if params.get("head") == "lm" else args.model
+        if "identity_loss" in params:
+            label += f"-{params['identity_loss']}" + ("-uw" if params["uncertainty_weighting"] else "")
+        return model, label
 
     specs = [parse_estimator(item) for item in args.estimator]
     by_name = {spec["name"]: spec for spec in specs}
@@ -316,6 +320,9 @@ def main() -> None:
     config = run_config(args, model, label, len(X_train), len(X_test))
     config["classes"] = [str(c) for c in names]  # order of the p_* columns
     config["scores"] = scores
+    # Learned task weights of the multi-task models: s = log(sigma^2) for (target type, identity)
+    log_vars = getattr(model, "log_vars_", None)
+    config["log_vars"] = None if log_vars is None else log_vars.detach().cpu().tolist()
     out_path.with_suffix(".json").write_text(json.dumps(config, indent=2, default=str))
     print(f"[save] config -> {out_path.with_suffix('.json')}")
 

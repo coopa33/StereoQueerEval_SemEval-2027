@@ -90,6 +90,10 @@ class _HFClassifier(ClassifierMixin, BaseEstimator):
         """Custom `Trainer` loss, or None for the model's own loss."""
         return None
 
+    def _optimizer(self, trainer, model) -> torch.optim.Optimizer | None:
+        """Custom optimizer (the Trainer's schedule still applies), or None for the Trainer's default."""
+        return None
+
     def _proba(self, logits):
         """Probabilities from logits: per-label sigmoid if multi-label, else softmax."""
         return torch.sigmoid(logits) if self.multi_label_ else torch.softmax(logits, dim=-1)
@@ -214,9 +218,8 @@ class _HFClassifier(ClassifierMixin, BaseEstimator):
         if loss_func is not None:
             # A custom loss is assumed to be scaled for gradient accumulation already; ours is a per-batch mean
             trainer.loss_is_scaled_for_ga = False
-        # Keep the multi-task loss weights (log_vars) out of weight decay, which would pull them to equal weighting
-        decay = trainer.get_decay_parameter_names
-        trainer.get_decay_parameter_names = lambda model: [n for n in decay(model) if "log_vars" not in n]
+        # Set before train(): the Trainer then builds only its learning-rate schedule around it
+        trainer.optimizer = self._optimizer(trainer, model)
         trainer.train()
 
         self.model_ = model
@@ -477,31 +480,100 @@ class _MultiTask(_HFClassifier):
     `y` is an indicator matrix: the first len(TARGET_CLASSES) columns one-hot encode
     the target type (group / individual), the rest are the identities. One linear
     head outputs all columns; the target-type columns get softmax + cross-entropy,
-    the identity columns sigmoid + BCE. The two losses are weighted by learned
-    homoscedastic uncertainty (Kendall, Gal & Cipolla, CVPR 2018), with
-    s = log(sigma^2) per task: sum_i exp(-s_i) * L_i + s_i / 2.
+    the identity columns a multi-label loss chosen by `identity_loss`:
+
+    - "bce": binary cross-entropy.
+    - "db_nofocal" / "db": distribution-balanced loss without / with focal term
+      (Wu et al., ECCV 2020; Huang et al., EMNLP 2021), with the settings of Huang
+      et al.'s Reuters code (Roche/BalancedLossNLP, train.py "DBloss-noFocal" /
+      "DBloss"); constants below. The class-specific bias acts inside the loss only:
+      predictions use the raw logits, as in their eval.py.
+
+    With `uncertainty_weighting` the two losses are weighted by learned homoscedastic
+    uncertainty (Kendall, Gal & Cipolla, CVPR 2018): sum_i exp(-s_i) * L_i + s_i / 2,
+    s = log(sigma^2) per task, trained at `log_vars_lr` without weight decay (the
+    encoder's fine-tuning rate would leave them near 0). Without it the losses are summed.
 
     Mix in before Bert or Llama (cls head).
     """
 
     n_target_type = len(TARGET_CLASSES)
 
+    # Defaults for subclasses that do not take these as parameters (MultiTaskLlama)
+    identity_loss = "bce"
+    uncertainty_weighting = True
+    log_vars_lr = 1e-2
+
+    # Distribution-balanced loss, Huang et al. (2021) Reuters settings
+    DB_ALPHA, DB_BETA, DB_MU = 0.1, 10.0, 0.9  # smoothing of the re-balanced weight: alpha + sigmoid(beta * (r - mu))
+    DB_KAPPA, DB_LAMBDA = 0.05, 2.0  # negative-tolerant regularization: class-bias scale, negative-logit scale
+    DB_FOCAL_GAMMA, DB_FOCAL_ALPHA = 2.0, 0.5  # focal term ("db"); alpha_t = 0.5 for positives and negatives
+    DB_NOFOCAL_WEIGHT = 0.5  # loss_weight of "db_nofocal" in their train.py
+
+    def fit(self, X, y):
+        # Identity counts n_i and number of training rows N, for the distribution-balanced loss
+        self.identity_freq_ = np.asarray(y)[:, self.n_target_type :].sum(0)
+        self.train_num_ = len(y)
+        return super().fit(X, y)
+
     def _prepare_for_training(self, model):
         model = super()._prepare_for_training(model)
-        # Registered on the model so the Trainer's optimizer trains it; kept on self for the loss
-        model.log_vars = torch.nn.Parameter(torch.zeros(2, device=model.device))
-        self.log_vars_ = model.log_vars
+        self.log_vars_ = None
+        if self.uncertainty_weighting:
+            # Registered on the model so it is trained; kept on self for the loss
+            model.log_vars = torch.nn.Parameter(torch.zeros(2, device=model.device))
+            self.log_vars_ = model.log_vars
         return model
+
+    def _optimizer(self, trainer, model):
+        if not self.uncertainty_weighting:
+            return None
+        # As the Trainer's default AdamW (decay / no-decay groups), plus log_vars at their own rate
+        decay = set(trainer.get_decay_parameter_names(model))
+        params = [(n, p) for n, p in model.named_parameters() if p.requires_grad and p is not model.log_vars]
+        return torch.optim.AdamW(
+            [
+                {"params": [p for n, p in params if n in decay], "weight_decay": self.weight_decay},
+                {"params": [p for n, p in params if n not in decay], "weight_decay": 0.0},
+                {"params": [model.log_vars], "lr": self.log_vars_lr, "weight_decay": 0.0},
+            ],
+            lr=self.learning_rate,
+        )
+
+    def _identity_loss_fn(self, logits, labels):
+        if self.identity_loss == "bce":
+            return F.binary_cross_entropy_with_logits(logits, labels)
+
+        freq = torch.as_tensor(self.identity_freq_, dtype=torch.float32, device=logits.device)
+        # Re-balanced weight: (1/n_i) / sum of 1/n_j over the identities of the example, smoothed
+        freq_inv = 1 / freq
+        r = freq_inv / (labels * freq_inv).sum(1, keepdim=True)
+        weight = torch.sigmoid(self.DB_BETA * (r - self.DB_MU)) + self.DB_ALPHA
+        # Negative-tolerant regularization: class-specific bias, then negatives' logits * lambda, weight / lambda
+        logits = logits - self.DB_KAPPA * torch.log(self.train_num_ / freq - 1)
+        logits = logits * (1 - labels) * self.DB_LAMBDA + logits * labels
+        weight = weight / self.DB_LAMBDA * (1 - labels) + weight * labels
+
+        if self.identity_loss == "db_nofocal":
+            return self.DB_NOFOCAL_WEIGHT * F.binary_cross_entropy_with_logits(logits, labels, weight=weight)
+        pt = torch.exp(-F.binary_cross_entropy_with_logits(logits, labels, reduction="none"))
+        alpha_t = torch.where(labels == 1, self.DB_FOCAL_ALPHA, 1 - self.DB_FOCAL_ALPHA)
+        bce = F.binary_cross_entropy_with_logits(logits, labels, weight=weight, reduction="none")
+        return (alpha_t * (1 - pt) ** self.DB_FOCAL_GAMMA * bce).mean()
 
     def _loss_func(self):
         k = self.n_target_type
 
         def loss(outputs, labels, **_):
-            logits = outputs.logits.float()
-            target_type_loss = F.cross_entropy(logits[:, :k], labels[:, :k].argmax(1))
-            identity_loss = F.binary_cross_entropy_with_logits(logits[:, k:], labels[:, k:].float())
+            logits, labels = outputs.logits.float(), labels.float()
+            losses = torch.stack([
+                F.cross_entropy(logits[:, :k], labels[:, :k].argmax(1)),
+                self._identity_loss_fn(logits[:, k:], labels[:, k:]),
+            ])
+            if not self.uncertainty_weighting:
+                return losses.sum()
             s = self.log_vars_
-            return (torch.exp(-s) * torch.stack([target_type_loss, identity_loss]) + s / 2).sum()
+            return (torch.exp(-s) * losses + s / 2).sum()
 
         return loss
 
@@ -521,7 +593,49 @@ class _MultiTask(_HFClassifier):
 
 
 class MultiTaskBert(_MultiTask, Bert):
+    """Bert with the multi-task head; the loss components can be switched for ablations.
+
+    identity_loss: "bce" | "db_nofocal" | "db"; uncertainty_weighting: learned task
+    weights (True) or a plain sum (False); log_vars_lr: their learning rate.
+    """
+
     _output_name = "mt_bert"
+
+    def __init__(
+        self,
+        model_type: str = "bert-base-cased",
+        learning_rate: float = 2e-5,
+        training_epochs: int = 3,
+        max_seq_length: int = 256,
+        train_batch_size: int = 16,
+        gradient_accumulation_steps: int = 1,
+        weight_decay: float = 0.01,
+        eval_batch_size: int = 64,
+        threshold: float = 0.5,
+        save_path: str | None = None,
+        load_path: str | None = None,
+        use_cuda: bool = False,
+        identity_loss: str = "bce",
+        uncertainty_weighting: bool = True,
+        log_vars_lr: float = 1e-2,
+    ):
+        super().__init__(
+            model_type=model_type,
+            learning_rate=learning_rate,
+            training_epochs=training_epochs,
+            max_seq_length=max_seq_length,
+            train_batch_size=train_batch_size,
+            gradient_accumulation_steps=gradient_accumulation_steps,
+            weight_decay=weight_decay,
+            eval_batch_size=eval_batch_size,
+            threshold=threshold,
+            save_path=save_path,
+            load_path=load_path,
+            use_cuda=use_cuda,
+        )
+        self.identity_loss = identity_loss
+        self.uncertainty_weighting = uncertainty_weighting
+        self.log_vars_lr = log_vars_lr
 
 
 class MultiTaskLlama(_MultiTask, Llama):
