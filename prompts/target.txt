@@ -1,0 +1,9 @@
+The following is a hateful YouTube comment posted under a news video about LGBTQIA+ topics.
+
+Comment: {text}
+
+Who is the target of the hate?
+- Target type: a group of people (group) or a specific person (individual)?
+- Identity: which identities are targeted? One or more of: lesbian (l), gay (g), bisexual (b), transgender (t), queer (q), intersex (i), asexual (a), non-binary (nb), or the LGBTQIA+ community as a whole (lgbtqia+).
+Answer with the target type and the identities.
+Answer:

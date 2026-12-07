@@ -17,7 +17,7 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.naive_bayes import ComplementNB
 from sklearn.pipeline import make_pipeline
 
-from models import Bert, Llama
+from models import Bert, Llama, MultiTaskBert, MultiTaskLlama
 
 # name -> factory returning an unfitted estimator with default settings.
 # X is raw text, so classic sklearn models get a TF-IDF step in front; their
@@ -25,6 +25,9 @@ from models import Bert, Llama
 ESTIMATORS: dict[str, Callable[[], BaseEstimator]] = {
     "bert": Bert,
     "llama": Llama,
+    # Subtask C (--target target): target type + identity on one shared encoder
+    "mt_bert": MultiTaskBert,
+    "mt_llama": MultiTaskLlama,
     "tfidf_logreg": lambda: make_pipeline(
         TfidfVectorizer(), LogisticRegression(max_iter=1000)
     ),

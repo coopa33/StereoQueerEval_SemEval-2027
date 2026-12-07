@@ -29,7 +29,7 @@ from transformers import (
     set_seed,
 )
 
-from globals import SEED
+from globals import SEED, TARGET_CLASSES
 from paths import P_OUT
 
 
@@ -89,6 +89,10 @@ class _HFClassifier(ClassifierMixin, BaseEstimator):
     def _loss_func(self) -> Callable | None:
         """Custom `Trainer` loss, or None for the model's own loss."""
         return None
+
+    def _proba(self, logits):
+        """Probabilities from logits: per-label sigmoid if multi-label, else softmax."""
+        return torch.sigmoid(logits) if self.multi_label_ else torch.softmax(logits, dim=-1)
 
     # ------------------------------------------------------------------ helpers
 
@@ -210,6 +214,9 @@ class _HFClassifier(ClassifierMixin, BaseEstimator):
         if loss_func is not None:
             # A custom loss is assumed to be scaled for gradient accumulation already; ours is a per-batch mean
             trainer.loss_is_scaled_for_ga = False
+        # Keep the multi-task loss weights (log_vars) out of weight decay, which would pull them to equal weighting
+        decay = trainer.get_decay_parameter_names
+        trainer.get_decay_parameter_names = lambda m: [n for n in decay(m) if "log_vars" not in n]
         trainer.train()
 
         self.model_ = model
@@ -251,8 +258,7 @@ class _HFClassifier(ClassifierMixin, BaseEstimator):
             # BatchEncoding.to moves the tensors and leaves non-tensors (logits_to_keep) as is
             batch = BatchEncoding(self._collate(ds[s : s + self.eval_batch_size])).to(device)
             logits = self._logits(self.model_(**batch)).float()
-            p = torch.sigmoid(logits) if self.multi_label_ else torch.softmax(logits, dim=-1)
-            probs.append(p.cpu().numpy())
+            probs.append(self._proba(logits).cpu().numpy())
         return np.concatenate(probs, axis=0)
 
     def predict(self, X):
@@ -461,3 +467,60 @@ class Bert(_HFClassifier):
         self.save_path = save_path
         self.load_path = load_path
         self.use_cuda = use_cuda
+
+
+class _MultiTask:
+    """Shared encoder for subtask C: target type (multi-class) and identity (multi-label).
+
+    `y` is an indicator matrix: the first len(TARGET_CLASSES) columns one-hot encode
+    the target type (group / individual), the rest are the identities. One linear
+    head outputs all columns; the target-type columns get softmax + cross-entropy,
+    the identity columns sigmoid + BCE. The two losses are weighted by learned
+    homoscedastic uncertainty (Kendall, Gal & Cipolla, CVPR 2018), with
+    s = log(sigma^2) per task: sum_i exp(-s_i) * L_i + s_i / 2.
+
+    Mix in before Bert or Llama (cls head).
+    """
+
+    n_target_type = len(TARGET_CLASSES)
+
+    def _prepare_for_training(self, model):
+        model = super()._prepare_for_training(model)
+        # Registered on the model so the Trainer's optimizer trains it; kept on self for the loss
+        model.log_vars = torch.nn.Parameter(torch.zeros(2, device=model.device))
+        self.log_vars_ = model.log_vars
+        return model
+
+    def _loss_func(self):
+        k = self.n_target_type
+
+        def loss(outputs, labels, **_):
+            logits = outputs.logits.float()
+            target_type_loss = F.cross_entropy(logits[:, :k], labels[:, :k].argmax(1))
+            identity_loss = F.binary_cross_entropy_with_logits(logits[:, k:], labels[:, k:].float())
+            s = self.log_vars_
+            return (torch.exp(-s) * torch.stack([target_type_loss, identity_loss]) + s / 2).sum()
+
+        return loss
+
+    def _proba(self, logits):
+        k = self.n_target_type
+        return torch.cat([torch.softmax(logits[:, :k], dim=-1), torch.sigmoid(logits[:, k:])], dim=1)
+
+    def predict(self, X):
+        """Indicator matrix: argmax target type; identities >= threshold, at least the top one."""
+        proba = self.predict_proba(X)
+        k, rows = self.n_target_type, np.arange(len(proba))
+        pred = np.zeros(proba.shape, dtype=int)
+        pred[rows, proba[:, :k].argmax(1)] = 1
+        pred[:, k:] = proba[:, k:] >= self.threshold
+        pred[rows, k + proba[:, k:].argmax(1)] = 1
+        return pred
+
+
+class MultiTaskBert(_MultiTask, Bert):
+    _output_name = "mt_bert"
+
+
+class MultiTaskLlama(_MultiTask, Llama):
+    _output_name = "mt_llama"

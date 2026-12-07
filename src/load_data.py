@@ -31,12 +31,6 @@ class DataSelector:
         self.raw_data_dict = raw_data_dict
         self.data_dir = data_dir
 
-    def _groups_identities_subtask_c(self, series: pd.Series):
-        parsed = series[series != "none"].map(parse_label)
-        groups = parsed.map(lambda x: x[0])
-        identities = parsed.map(lambda x: x[1])
-        return groups, identities 
-    
     def load_frame(self, language: str) -> pd.DataFrame:
         """Load the full training TSV for one language."""
         if language not in self.raw_data_dict:
@@ -59,7 +53,8 @@ class DataSelector:
         "yt_title: ...\\nyt_comment: ...".
 
         For `target`, rows with `none` (non-hateful) are dropped and y is an
-        indicator matrix over TARGET_LABELS.
+        indicator matrix over TARGET_CLASSES + IDENTITY_CLASSES: the target type
+        (exactly one), then the identities (one or more).
         """
         # Concatenate if necessary, handle incorrect input selection
         cols = [input_col] if isinstance(input_col, str) else list(input_col)
@@ -74,19 +69,10 @@ class DataSelector:
 
         
         if target_col == "target":
-            # If subtask C, remove rows with "none" and create group and identity target labels
+            # Subtask C: drop "none" rows; "group_l,g" -> ["group", "l", "g"] -> indicator row
             df = df.loc[df[target_col] != "none"]
-            groups, identities = self._groups_identities_subtask_c(df["target"])
-
-            # Make sure that labels are ordered according to indices in X
-            groups = groups.reindex(df.index)
-            identities = identities.reindex(df.index)
-
-            # create group array and multi-label binary arrays
-            y_groups = groups.astype(str).to_numpy()
-            self.mlb_ = MultiLabelBinarizer(classes=IDENTITY_CLASSES)
-            y_identities = self.mlb_.fit_transform(identities)
-
+            labels = df[target_col].map(parse_label).map(lambda p: [p[0], *p[1]])
+            y = MultiLabelBinarizer(classes=TARGET_CLASSES + IDENTITY_CLASSES).fit_transform(labels)
         else:
             y = df[target_col].astype(str).to_numpy()
 
@@ -96,11 +82,7 @@ class DataSelector:
             X = df[cols].astype(str).apply(
                 lambda row: "\n".join(f"{c}: {row[c]}" for c in cols), axis=1
             )
-        
-        if target_col == "target":
-            # For multi-label, return group and identity label arrays for 2-step classification
-            return X.to_numpy(), y_groups, y_identities
-        
+
         return X.to_numpy(), y
 
 
@@ -152,15 +134,8 @@ if __name__ == "__main__":
     print(X[0])
 
     # Subtask C data selection test
-    X, y_group, y_identity = selector.select(language="EN", input_col="yt_comment", target_col="target")
-    X_train, X_test, y_train, y_test = split_data(X, y_group, test_size=0.2, seed=42, multi_label=False)
-    print(y_train)
-    print(f"Length of group label training vector: {len(y_train)}")
-    print(f"Length of group label test vector: {len(y_test)}")
-
-    X_train, X_test, y_train, y_test = split_data(X, y_identity, test_size=0.2, seed=42, multi_label=True)
-    print(y_train)
-    print(y_train)
-    print(f"Length of identity label training vector: {len(y_train)}")
-    print(f"Length of identity label test vector: {len(y_test)}")
+    X, y = selector.select(language="EN", input_col="yt_comment", target_col="target")
+    X_train, X_test, y_train, y_test = split_data(X, y, test_size=0.2, seed=42, multi_label=True)
+    print(y_train[:5])
+    print(f"train={len(y_train)} test={len(y_test)}")
 
