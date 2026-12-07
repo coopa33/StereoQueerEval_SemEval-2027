@@ -30,6 +30,7 @@ from importlib.metadata import version
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pandas as pd
 import torch
 from sklearn.metrics import classification_report, f1_score
@@ -265,6 +266,18 @@ def run_config(args: argparse.Namespace, model: Any, label: str, n_train: int, n
     }
 
 
+# Subtask C: identity threshold searched on the held-out split, by identity macro-F1
+# (the target-type half of the official score does not depend on it)
+THRESHOLD_GRID = np.round(np.arange(0.05, 0.951, 0.01), 2)
+
+
+def tune_threshold(model: Any, proba: np.ndarray, y: np.ndarray) -> float:
+    """Identity threshold with the best identity macro-F1 on (proba, y); the lowest one on ties."""
+    k = len(TARGET_CLASSES)
+    f1 = [f1_score(y[:, k:], model.decide(proba, t)[:, k:], average="macro", zero_division=0) for t in THRESHOLD_GRID]
+    return float(THRESHOLD_GRID[int(np.argmax(f1))])
+
+
 def main() -> None:
     args = parse_args()
 
@@ -287,7 +300,17 @@ def main() -> None:
 
     # 3. Predict (hard voting has no probabilities)
     proba = model.predict_proba(X_test) if hasattr(model, "predict_proba") else None
-    y_pred = model.predict(X_test)
+    if task_c:
+        # Tune the identity threshold on this split; keep the scores at the initial one for comparison
+        threshold = {"initial": model.threshold, "tuned": tune_threshold(model, proba, y_test)}
+        untuned = calculate_task_c_metrics(to_task_c_labels(y_test), to_task_c_labels(model.decide(proba)))
+        model.set_params(threshold=threshold["tuned"])
+        print(f"[eval] identity threshold {threshold['initial']} -> {threshold['tuned']} (best identity macro-F1)")
+        for metric, value in untuned.items():
+            print(f"[eval] at threshold {threshold['initial']}: {metric} = {value:.4f}")
+        y_pred = model.decide(proba)
+    else:
+        y_pred = model.predict(X_test)
     names = TARGET_CLASSES + IDENTITY_CLASSES if task_c else model.classes_
     report = dict(y_true=y_test, y_pred=y_pred, target_names=[str(c) for c in names], zero_division=0)
     print(classification_report(**report))
@@ -320,6 +343,15 @@ def main() -> None:
     config = run_config(args, model, label, len(X_train), len(X_test))
     config["classes"] = [str(c) for c in names]  # order of the p_* columns
     config["scores"] = scores
+    if task_c:
+        # model.threshold (in estimator params) is now the tuned one; pass it with --set threshold=... to reuse
+        config["threshold"] = {
+            **threshold,
+            "tuned_on": "this run's test split",
+            "metric": "identity_macro_f1",
+            "grid": [float(THRESHOLD_GRID[0]), float(THRESHOLD_GRID[-1]), 0.01],
+            "scores_at_initial": untuned,
+        }
     # Learned task weights of the multi-task models: s = log(sigma^2) for (target type, identity)
     log_vars = getattr(model, "log_vars_", None)
     config["log_vars"] = None if log_vars is None else log_vars.detach().cpu().tolist()

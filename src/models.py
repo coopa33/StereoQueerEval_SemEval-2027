@@ -583,12 +583,16 @@ class _MultiTask(_HFClassifier):
         return torch.cat([torch.softmax(logits[:, :k], dim=-1), torch.sigmoid(logits[:, k:])], dim=1)
 
     def predict(self, X):
-        """Indicator matrix: argmax target type; identities >= threshold, at least the top one."""
-        proba = self.predict_proba(X)
+        return self.decide(self.predict_proba(X))
+
+    def decide(self, proba, threshold: float | None = None):
+        """Indicator matrix from `predict_proba` output: argmax target type; identities
+        >= threshold (default `self.threshold`), at least the top one."""
+        threshold = self.threshold if threshold is None else threshold
         k, rows = self.n_target_type, np.arange(len(proba))
         pred = np.zeros(proba.shape, dtype=int)
         pred[rows, proba[:, :k].argmax(1)] = 1
-        pred[:, k:] = proba[:, k:] >= self.threshold
+        pred[:, k:] = proba[:, k:] >= threshold
         pred[rows, k + proba[:, k:].argmax(1)] = 1
         return pred
 
