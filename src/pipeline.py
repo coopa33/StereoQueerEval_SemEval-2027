@@ -11,6 +11,7 @@ Example:
         --params-file outputs/tuning/bert_EN_yt_comment_stereotype/best_params.json
     python src/pipeline.py --model tfidf_logreg --set logisticregression__C=10
     python src/pipeline.py --use-cuda --prompt-file prompts/stereotype.txt --set head=lm
+    python src/pipeline.py --model mt_bert --target target --use-cuda
 
     # Ensemble: --estimator NAME=TYPE[:PARAMS_FILE], --set NAME__PARAM=VALUE
     python src/pipeline.py --voting soft --use-cuda \
@@ -21,17 +22,23 @@ Example:
 
 import argparse
 import ast
+import hashlib
+import json
+import subprocess
 from datetime import datetime
+from importlib.metadata import version
 from pathlib import Path
 from typing import Any
 
 import pandas as pd
+import torch
 from sklearn.metrics import classification_report, f1_score
 
 from estimators import ESTIMATORS, build_ensemble, build_estimator, load_tuned
-from globals import INPUTS, SEED, TASKS
+from globals import IDENTITY_CLASSES, INPUTS, SEED, TARGET_CLASSES, TASKS
 from load_data import DataSelector, split_data, subsample
-from paths import P_OUT, RAW_DATA_DICT
+from paths import P_OUT, P_RAW, RAW_DATA_DICT
+from task_c_evaluation import calculate_task_c_metrics
 
 
 def parse_args() -> argparse.Namespace:
@@ -98,8 +105,8 @@ def parse_args() -> argparse.Namespace:
     )
 
     args = p.parse_args()
-    if args.target == "target":
-        p.error("subtask C (--target target) is not implemented yet")
+    if args.target == "target" and args.voting is not None:
+        p.error("--voting does not support multi-label --target target")
     if args.voting is None and (args.estimator or args.weights):
         p.error("--estimator and --weights need --voting")
     if args.voting is not None:
@@ -181,6 +188,16 @@ def add_run_settings(spec: dict[str, Any], args: argparse.Namespace, subdir: str
         spec["params"].setdefault(key, value)
 
 
+def to_task_c_labels(y) -> list[str]:
+    """Indicator rows (target type, then identities) -> "group_l,g" strings."""
+    k = len(TARGET_CLASSES)
+    return [
+        f"{TARGET_CLASSES[row[:k].argmax()]}_"
+        + ",".join(c for c, v in zip(IDENTITY_CLASSES, row[k:]) if v)
+        for row in y
+    ]
+
+
 def build_model(args: argparse.Namespace) -> tuple[Any, str]:
     """Return the estimator and a short label for logs and file names."""
     overrides = parse_set(args.set)
@@ -215,6 +232,35 @@ def build_model(args: argparse.Namespace) -> tuple[Any, str]:
     return build_ensemble(specs, voting=args.voting, weights=args.weights), label
 
 
+def run_config(args: argparse.Namespace, model: Any, label: str, n_train: int, n_test: int) -> dict[str, Any]:
+    """Everything needed to rerun and trace a prediction file: CLI, resolved settings, data, code, environment."""
+    data_file = P_RAW / RAW_DATA_DICT[args.language]
+    git = lambda *cmd: subprocess.run(["git", *cmd], capture_output=True, text=True).stdout.strip()
+    return {
+        "label": label,
+        "cli": {k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()},
+        # Final settings after class defaults, params file and --set (incl. full prompt text, head, verbalizer)
+        "estimator": {"class": type(model).__name__, "params": model.get_params()},
+        "data": {
+            "file": data_file.name,
+            "sha256": hashlib.sha256(data_file.read_bytes()).hexdigest(),
+            "language": args.language,
+            "input": args.input,
+            "target": args.target,
+            "test_size": args.test_size,
+            "sample": args.sample,
+            "seed": SEED,
+            "n_train": n_train,
+            "n_test": n_test,
+        },
+        "code": {"commit": git("rev-parse", "HEAD"), "uncommitted_changes": bool(git("status", "--porcelain"))},
+        "environment": {
+            **{pkg: version(pkg) for pkg in ("torch", "transformers", "peft", "bitsandbytes", "scikit-learn", "datasets")},
+            "gpu": torch.cuda.get_device_name(0) if torch.cuda.is_available() else None,
+        },
+    }
+
+
 def main() -> None:
     args = parse_args()
 
@@ -223,7 +269,8 @@ def main() -> None:
         language=args.language, input_col=args.input, target_col=args.target
     )
     X, y = subsample(X, y, args.sample, SEED)
-    X_train, X_test, y_train, y_test = split_data(X, y, args.test_size, SEED)
+    task_c = args.target == "target"
+    X_train, X_test, y_train, y_test = split_data(X, y, args.test_size, SEED, multi_label=task_c)
     print(
         f"[data] {args.language} | input={args.input} | target={args.target} | "
         f"train={len(X_train)} test={len(X_test)}"
@@ -237,9 +284,18 @@ def main() -> None:
     # 3. Predict (hard voting has no probabilities)
     proba = model.predict_proba(X_test) if hasattr(model, "predict_proba") else None
     y_pred = model.predict(X_test)
-    names = model.classes_
-    print(classification_report(y_test, y_pred, zero_division=0))
-    print(f"[eval] macro-F1 = {f1_score(y_test, y_pred, average='macro'):.4f}")
+    names = TARGET_CLASSES + IDENTITY_CLASSES if task_c else model.classes_
+    report = dict(y_true=y_test, y_pred=y_pred, target_names=[str(c) for c in names], zero_division=0)
+    print(classification_report(**report))
+    scores: dict[str, Any] = {"classification_report": classification_report(**report, output_dict=True)}
+    if task_c:
+        y_test, y_pred = to_task_c_labels(y_test), to_task_c_labels(y_pred)
+        scores.update(calculate_task_c_metrics(y_test, y_pred))
+    else:
+        scores["macro_f1"] = float(f1_score(y_test, y_pred, average="macro"))
+    for metric, value in scores.items():
+        if metric != "classification_report":
+            print(f"[eval] {metric} = {value:.4f}")
 
     # 4. Save predictions
     out = pd.DataFrame({"text": X_test, "gold": y_test, "pred": y_pred})
@@ -255,6 +311,13 @@ def main() -> None:
     )
     out.to_csv(out_path, index=False)
     print(f"[save] predictions -> {out_path}")
+
+    # 5. Save the run config and scores next to the predictions (same name, .json)
+    config = run_config(args, model, label, len(X_train), len(X_test))
+    config["classes"] = [str(c) for c in names]  # order of the p_* columns
+    config["scores"] = scores
+    out_path.with_suffix(".json").write_text(json.dumps(config, indent=2, default=str))
+    print(f"[save] config -> {out_path.with_suffix('.json')}")
 
 
 if __name__ == "__main__":
