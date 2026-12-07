@@ -216,7 +216,7 @@ class _HFClassifier(ClassifierMixin, BaseEstimator):
             trainer.loss_is_scaled_for_ga = False
         # Keep the multi-task loss weights (log_vars) out of weight decay, which would pull them to equal weighting
         decay = trainer.get_decay_parameter_names
-        trainer.get_decay_parameter_names = lambda m: [n for n in decay(m) if "log_vars" not in n]
+        trainer.get_decay_parameter_names = lambda model: [n for n in decay(model) if "log_vars" not in n]
         trainer.train()
 
         self.model_ = model
@@ -386,6 +386,8 @@ class Llama(_HFClassifier):
 
     def _load_kwargs(self, config) -> dict[str, Any]:
         """Pre-quantized checkpoints (e.g. unsloth/*-bnb-4bit) load in 4-bit on the GPU."""
+        # No generation, so no KV cache: in eval mode it would cost ~5 GB per prediction batch
+        config.use_cache = False
         qc = getattr(config, "quantization_config", None)
         if not qc:
             return {}  # normal checkpoint: load as usual
@@ -469,7 +471,7 @@ class Bert(_HFClassifier):
         self.use_cuda = use_cuda
 
 
-class _MultiTask:
+class _MultiTask(_HFClassifier):
     """Shared encoder for subtask C: target type (multi-class) and identity (multi-label).
 
     `y` is an indicator matrix: the first len(TARGET_CLASSES) columns one-hot encode
