@@ -66,9 +66,9 @@ class _MultiTask(_HFClassifier):
 
     # Defaults for subclasses that do not take these as parameters (MultiTaskLlama)
     identity_loss = "bce"
-    uncertainty_weighting = True
+    uncertainty_weighting = False
     log_vars_lr = 1e-2
-    class_aware_sampling = True
+    class_aware_sampling = False
     stack_prop = False
 
     def _load_base_model(self, name, tokenizer):
@@ -181,9 +181,9 @@ class MultiTaskBert(_MultiTask, Bert):
         load_path: str | None = None,
         use_cuda: bool = False,
         identity_loss: str = "bce",
-        uncertainty_weighting: bool = True,
+        uncertainty_weighting: bool = False,
         log_vars_lr: float = 1e-2,
-        class_aware_sampling: bool = True,
+        class_aware_sampling: bool = False,
         stack_prop: bool = False,
     ):
         super().__init__(

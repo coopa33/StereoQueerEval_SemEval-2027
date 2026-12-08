@@ -195,6 +195,7 @@ def run_label(name: str, params: dict[str, Any]) -> str:
     label = f"{name}-lm" if params.get("head") == "lm" else name
     if "identity_loss" in params:
         label += f"-{params['identity_loss']}" + ("-uw" if params["uncertainty_weighting"] else "")
+        label += "-cas" if params["class_aware_sampling"] else ""
     label += "-sp" if params.get("stack_prop") else ""
     label += f"-{params['routing']}" if "routing" in params else ""
     if "conditioning" in params:

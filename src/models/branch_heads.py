@@ -51,9 +51,9 @@ class BranchHeadsBert(MultiTaskBert):
         load_path: str | None = None,
         use_cuda: bool = False,
         identity_loss: str = "bce",
-        uncertainty_weighting: bool = True,
+        uncertainty_weighting: bool = False,
         log_vars_lr: float = 1e-2,
-        class_aware_sampling: bool = True,
+        class_aware_sampling: bool = False,
         routing: str = "soft",
     ):
         super().__init__(
