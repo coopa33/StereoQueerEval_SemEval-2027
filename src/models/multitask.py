@@ -42,7 +42,7 @@ class _MultiTask(_HFClassifier):
     log_vars_lr = 1e-2
     class_aware_sampling = True
 
-    def _train_samler(self, y):
+    def _train_sampler(self, y):
         if not self.class_aware_sampling:
             return None
         labels = np.asarray(y)[:, self.n_target_type :]
