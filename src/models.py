@@ -29,7 +29,18 @@ from transformers import (
     set_seed,
 )
 
-from globals import SEED, TARGET_CLASSES
+from globals import (
+    DB_ALPHA,
+    DB_BETA,
+    DB_FOCAL_ALPHA,
+    DB_FOCAL_GAMMA,
+    DB_KAPPA,
+    DB_LAMBDA,
+    DB_MU,
+    DB_NOFOCAL_WEIGHT,
+    SEED,
+    TARGET_CLASSES,
+)
 from paths import P_OUT
 
 
@@ -504,12 +515,6 @@ class _MultiTask(_HFClassifier):
     uncertainty_weighting = True
     log_vars_lr = 1e-2
 
-    # Distribution-balanced loss, Huang et al. (2021) Reuters settings
-    DB_ALPHA, DB_BETA, DB_MU = 0.1, 10.0, 0.9  # smoothing of the re-balanced weight: alpha + sigmoid(beta * (r - mu))
-    DB_KAPPA, DB_LAMBDA = 0.05, 2.0  # negative-tolerant regularization: class-bias scale, negative-logit scale
-    DB_FOCAL_GAMMA, DB_FOCAL_ALPHA = 2.0, 0.5  # focal term ("db"); alpha_t = 0.5 for positives and negatives
-    DB_NOFOCAL_WEIGHT = 0.5  # loss_weight of "db_nofocal" in their train.py
-
     def fit(self, X, y):
         # Identity counts n_i and number of training rows N, for the distribution-balanced loss
         self.identity_freq_ = np.asarray(y)[:, self.n_target_type :].sum(0)
@@ -549,18 +554,18 @@ class _MultiTask(_HFClassifier):
         # Re-balanced weight: (1/n_i) / sum of 1/n_j over the identities of the example, smoothed
         freq_inv = 1 / freq
         r = freq_inv / (labels * freq_inv).sum(1, keepdim=True)
-        weight = torch.sigmoid(self.DB_BETA * (r - self.DB_MU)) + self.DB_ALPHA
+        weight = torch.sigmoid(DB_BETA * (r - DB_MU)) + DB_ALPHA
         # Negative-tolerant regularization: class-specific bias, then negatives' logits * lambda, weight / lambda
-        logits = logits - self.DB_KAPPA * torch.log(self.train_num_ / freq - 1)
-        logits = logits * (1 - labels) * self.DB_LAMBDA + logits * labels
-        weight = weight / self.DB_LAMBDA * (1 - labels) + weight * labels
+        logits = logits - DB_KAPPA * torch.log(self.train_num_ / freq - 1)
+        logits = logits * (1 - labels) * DB_LAMBDA + logits * labels
+        weight = weight / DB_LAMBDA * (1 - labels) + weight * labels
 
         if self.identity_loss == "db_nofocal":
-            return self.DB_NOFOCAL_WEIGHT * F.binary_cross_entropy_with_logits(logits, labels, weight=weight)
+            return DB_NOFOCAL_WEIGHT * F.binary_cross_entropy_with_logits(logits, labels, weight=weight)
         pt = torch.exp(-F.binary_cross_entropy_with_logits(logits, labels, reduction="none"))
-        alpha_t = torch.where(labels == 1, self.DB_FOCAL_ALPHA, 1 - self.DB_FOCAL_ALPHA)
+        alpha_t = torch.where(labels == 1, DB_FOCAL_ALPHA, 1 - DB_FOCAL_ALPHA)
         bce = F.binary_cross_entropy_with_logits(logits, labels, weight=weight, reduction="none")
-        return (alpha_t * (1 - pt) ** self.DB_FOCAL_GAMMA * bce).mean()
+        return (alpha_t * (1 - pt) ** DB_FOCAL_GAMMA * bce).mean()
 
     def _loss_func(self):
         k = self.n_target_type
