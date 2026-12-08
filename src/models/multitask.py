@@ -170,7 +170,7 @@ class MultiTaskBert(_MultiTask, Bert):
         self,
         model_type: str = "bert-base-cased",
         learning_rate: float = 2e-5,
-        training_epochs: int = 3,
+        training_epochs: int = 8,
         max_seq_length: int = 256,
         train_batch_size: int = 16,
         gradient_accumulation_steps: int = 1,
