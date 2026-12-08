@@ -111,6 +111,10 @@ class GenerativeLlama(Llama):
         # Pads input_ids and labels (with -100) on the tokenizer's (left) side
         batch = DataCollatorForSeq2Seq(self.tokenizer_, label_pad_token_id=-100)(features)
         batch["position_ids"] = (batch["attention_mask"].cumsum(-1) - 1).clamp(min=0)
+        # Answers are right-aligned: logits only for them (+1 for the last prompt token)
+        k = int((batch["labels"] != -100).sum(1).max()) + 1
+        batch["logits_to_keep"] = k
+        batch["labels"] = batch["labels"][:, -k:]
         return batch
 
     def _pad(self, ids, device):
