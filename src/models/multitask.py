@@ -72,9 +72,9 @@ class _MultiTask(_HFClassifier):
 
     def _identity_loss_fn(self, logits, labels):
         if self.identity_loss == "db":
-            return db_loss(labels, logits, self.identity_freq_, self.train_num_)
-        elif self.identity_loss == "db_nofocal":
             return db_loss(labels, logits, self.identity_freq_, self.train_num_, focal=True)
+        elif self.identity_loss == "db_nofocal":
+            return db_loss(labels, logits, self.identity_freq_, self.train_num_, focal=False)
         return F.binary_cross_entropy_with_logits(logits, labels)
    
     def _loss_func(self):
