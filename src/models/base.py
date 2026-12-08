@@ -89,6 +89,11 @@ class _HFClassifier(ClassifierMixin, BaseEstimator):
         """Probabilities from logits: per-label sigmoid if multi-label, else softmax."""
         return torch.sigmoid(logits) if self.multi_label_ else torch.softmax(logits, dim=-1)
 
+    def _train_sampler(self, y) -> torch.utils.data.Sampler | None:
+        """Custom training sampler, or None for the Trainer's (length-grouped) one."""
+        return None
+
+
     # === helpers ===
 
     def _cuda(self) -> bool:
@@ -197,6 +202,7 @@ class _HFClassifier(ClassifierMixin, BaseEstimator):
             use_cpu=not cuda,
         )
 
+        # Trainer adjustments
         loss_func = self._loss_func()
         trainer = Trainer(
             model=model,
@@ -206,9 +212,14 @@ class _HFClassifier(ClassifierMixin, BaseEstimator):
             data_collator=self._collate,
             compute_loss_func=loss_func,
         )
+        sampler = self._train_sampler(y)
+        if sampler is not None:
+            trainer._get_train_sampler = lambda *_: sampler
         if loss_func is not None:
             # A custom loss is assumed to be scaled for gradient accumulation already; ours is a per-batch mean
             trainer.loss_is_scaled_for_ga = False
+
+    
 
         # Set before train(), so the Trainer builds only its learning-rate schedule around it
         trainer.optimizer = self._optimizer(trainer, model)

@@ -9,6 +9,7 @@ from models.base import _HFClassifier
 from models.bert import Bert
 from models.llama import Llama
 from models.losses import db_loss
+from torch.utils.data import WeightedRandomSampler
 
 class _MultiTask(_HFClassifier):
     """Shared encoder for subtask C: target type (multi-class) and identity (multi-label).
@@ -39,7 +40,15 @@ class _MultiTask(_HFClassifier):
     identity_loss = "bce"
     uncertainty_weighting = True
     log_vars_lr = 1e-2
+    class_aware_sampling = True
 
+    def _train_samler(self, y):
+        if not self.class_aware_sampling:
+            return None
+        labels = np.asarray(y)[:, self.n_target_type :]
+        weights = (labels/np.maximum(labels.sum(0), 1)).sum(1)
+        return WeightedRandomSampler(weights, num_samples=len(y), replacement=True)
+    
     def fit(self, X, y):
         # Identity counts n_i and number of training rows N, for the distribution-balanced loss
         self.identity_freq_ = np.asarray(y)[:, self.n_target_type :].sum(0)
@@ -111,6 +120,7 @@ class _MultiTask(_HFClassifier):
         pred[rows, k + proba[:, k:].argmax(1)] = 1
         return pred
 
+
 class MultiTaskBert(_MultiTask, Bert):
     """Bert with the multi-task head; the loss components can be switched for ablations.
 
@@ -137,6 +147,8 @@ class MultiTaskBert(_MultiTask, Bert):
         identity_loss: str = "bce",
         uncertainty_weighting: bool = True,
         log_vars_lr: float = 1e-2,
+        class_aware_sampling: bool = True,
+
     ):
         super().__init__(
             model_type=model_type,
@@ -155,6 +167,7 @@ class MultiTaskBert(_MultiTask, Bert):
         self.identity_loss = identity_loss
         self.uncertainty_weighting = uncertainty_weighting
         self.log_vars_lr = log_vars_lr
+        self.class_aware_sampling = class_aware_sampling
 
 class MultiTaskLlama(_MultiTask, Llama):
     _output_name = "mt_llama"

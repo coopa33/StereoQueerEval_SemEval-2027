@@ -11,10 +11,6 @@ from paths import P_RAW, RAW_DATA_DICT
 from task_c_evaluation import parse_label
 from iterstrat.ml_stratifiers import MultilabelStratifiedShuffleSplit
 
-
-
-
-
 class DataSelector:
     """Select raw (X, y) data by language, input column(s) and target column.
 
@@ -85,8 +81,6 @@ class DataSelector:
 
         return X.to_numpy(), y
 
-
-
 def split_data(
     X: np.ndarray, y: np.ndarray, test_size: float, seed: int, multi_label: bool = False
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
@@ -113,7 +107,6 @@ def split_data(
         X, y, test_size=test_size, stratify=stratify, random_state=seed
     )
     return X_train, X_test, y_train, y_test
-
 
 def subsample(
     X: np.ndarray, y: np.ndarray, n: int | None, seed: int
