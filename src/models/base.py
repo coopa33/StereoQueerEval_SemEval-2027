@@ -263,7 +263,10 @@ class _HFClassifier(ClassifierMixin, BaseEstimator):
         for s in range(0, len(ds), self.eval_batch_size):
             # BatchEncoding.to moves the tensors and leaves non-tensors (logits_to_keep) as is
             batch = BatchEncoding(self._collate(ds[s : s + self.eval_batch_size])).to(device)
-            logits = self._logits(self.model_(**batch)).float()
+            # Same mixed precision as the Trainer uses in training; without it the fp32 embeddings
+            # (k-bit preparation) keep every activation in fp32, about twice the memory
+            with torch.autocast("cuda", dtype=self._half_dtype(), enabled=self._cuda()):
+                logits = self._logits(self.model_(**batch)).float()
             probs.append(self._proba(logits).cpu().numpy())
         return np.concatenate(probs, axis=0)
 

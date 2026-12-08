@@ -1,7 +1,8 @@
 """
 Tuning Suite:
 
-Results go to outputs/tuning/<model>_<language>_<inputs>_<target>/:
+Results go to outputs/tuning/<model>_<language>_<inputs>_<target>/ (<model> is
+"llama-lm" for the LM head):
     study.db          Optuna study (SQLite); rerunning the same command resumes it
     trials.csv        one row per trial
     best_params.json  best settings, to pass to `pipeline.py --params-file`
@@ -9,6 +10,8 @@ Results go to outputs/tuning/<model>_<language>_<inputs>_<target>/:
 Example:
     python src/tune.py --model bert --target stereotype --n-trials 30 --use-cuda
     python src/tune.py --model llama --target stereotype --n-trials 15 --use-cuda
+    python src/tune.py --model llama --target stereotype --n-trials 8 --use-cuda \
+        --prompt-file prompts/stereotype.txt --set head=lm
 """
 
 import argparse
@@ -29,6 +32,7 @@ from load_data import DataSelector, split_data, subsample
 from models.bert import Bert
 from models.llama import Llama
 from paths import P_OUT, RAW_DATA_DICT
+from pipeline import parse_set
 
 MODELS = {"llama": Llama, "bert": Bert}
 
@@ -52,10 +56,29 @@ def suggest_llama(trial: optuna.Trial) -> dict[str, Any]:
     }
 
 
+def suggest_llama_lm(trial: optuna.Trial) -> dict[str, Any]:
+    """LM head: the pretrained head already scores the answer words, so LoRA only adapts
+    it; lower learning rates and at most 2 epochs (each trial is a full 8B run)."""
+    r = trial.suggest_categorical("r", [8, 16, 32])
+    alpha_mult = trial.suggest_categorical("lora_alpha_mult", [1, 2])
+    return {
+        "learning_rate": trial.suggest_float("learning_rate", 3e-5, 3e-4, log=True),
+        "training_epochs": trial.suggest_int("training_epochs", 1, 2),
+        "gradient_accumulation_steps": trial.suggest_categorical(
+            "gradient_accumulation_steps", [1, 2, 4]
+        ),
+        "r": r,
+        "lora_alpha": r * alpha_mult,
+        "lora_dropout": trial.suggest_float("lora_dropout", 0.0, 0.1),
+        "weight_decay": trial.suggest_float("weight_decay", 0.0, 0.1),
+    }
+
+
 def suggest_bert(trial: optuna.Trial) -> dict[str, Any]:
     return {
         "learning_rate": trial.suggest_float("learning_rate", 1e-5, 5e-5, log=True),
-        "training_epochs": trial.suggest_int("training_epochs", 2, 5),
+        # Up to 6: subtasks A/B have only ~1.5-2k training rows per language
+        "training_epochs": trial.suggest_int("training_epochs", 2, 6),
         "train_batch_size": trial.suggest_categorical("train_batch_size", [16, 32]),
         "weight_decay": trial.suggest_float("weight_decay", 0.0, 0.1),
     }
@@ -66,11 +89,16 @@ class _KeyProbe:
     def suggest_float(self, name, low, high, **kw): return low
     def suggest_int(self, name, low, high, **kw): return low
 
-def tuned_keys(model: str) -> set[str]:
+def tuned_keys(space: str) -> set[str]:
     """Gets the names of the tuned hyperparameters"""
-    return set(SEARCH_SPACES[model](_KeyProbe()))
+    return set(SEARCH_SPACES[space](_KeyProbe()))
 
-SEARCH_SPACES = {"llama": suggest_llama, "bert": suggest_bert}
+SEARCH_SPACES = {"llama": suggest_llama, "llama-lm": suggest_llama_lm, "bert": suggest_bert}
+
+
+def space_name(model: str, fixed: dict[str, Any]) -> str:
+    """Search space and study-name prefix: "llama-lm" for the LM head, else the model."""
+    return f"{model}-lm" if fixed.get("head") == "lm" else model
 
 
 # ---------------------------------------------------------------- helpers
@@ -106,6 +134,19 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help="Llama: fixed per-device batch size (tuned via gradient accumulation).",
     )
+    p.add_argument(
+        "--prompt-file",
+        type=Path,
+        default=None,
+        help="Llama: prompt template with a {text} placeholder (fixed in every trial).",
+    )
+    p.add_argument(
+        "--set",
+        action="append",
+        default=[],
+        metavar="KEY=VALUE",
+        help="Fixed model setting (repeatable), e.g. head=lm or verbalizer=\"{...}\".",
+    )
     p.add_argument("--use-cuda", action="store_true")
 
     # Optuna
@@ -133,10 +174,13 @@ def fixed_params(args: argparse.Namespace) -> dict[str, Any]:
         "model_type": args.model_type,
         "max_seq_length": args.max_seq_length,
         "train_batch_size": args.batch_size, # always None for BERT
+        # rstrip: a file's final newline would otherwise follow the prompt's cue (as in pipeline.py)
+        "prompt": args.prompt_file.read_text().rstrip() if args.prompt_file else None,
+        **parse_set(args.set),
     }
     # Check for clash between tuned and fixed hyperparams
     fixed = {k: v for k, v in fixed.items() if v is not None} # remove entries not in cli args
-    tuned = tuned_keys(args.model)
+    tuned = tuned_keys(space_name(args.model, fixed))
     if clash := set(fixed) & tuned:
         raise SystemExit(f"{sorted(clash)} are tuned for {args.model}, don't pass them on the CLI")
 
@@ -196,11 +240,12 @@ def main() -> None:
     )
 
     # 2. Study (SQLite, so it can be resumed)
-    name = f"{args.model}_{args.language}_{'+'.join(args.input)}_{args.target}"
+    fixed = fixed_params(args)
+    space = space_name(args.model, fixed)
+    name = f"{space}_{args.language}_{'+'.join(args.input)}_{args.target}"
     out_dir = args.out_dir or P_OUT / "tuning" / name
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    fixed = fixed_params(args)
     setup = {
         "model": args.model,
         "language": args.language,
@@ -236,7 +281,7 @@ def main() -> None:
     study.set_user_attr("setup", setup)
 
     model_cls = MODELS[args.model]
-    suggest = SEARCH_SPACES[args.model]
+    suggest = SEARCH_SPACES[space]
     classes = np.unique(y_train)
     binary = len(classes) == 2
 
