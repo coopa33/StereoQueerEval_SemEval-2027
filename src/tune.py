@@ -12,6 +12,13 @@ Example:
     python src/tune.py --model llama --target stereotype --n-trials 15 --use-cuda
     python src/tune.py --model llama --target stereotype --n-trials 8 --use-cuda \
         --prompt-file prompts/stereotype.txt --set head=lm
+    python src/tune.py --model mt_bert --target target --n-trials 20 --use-cuda \
+        --set identity_loss=db --set stack_prop=True
+
+Subtask C (--target target, multi-task models): every trial tunes the identity
+threshold on dev and is scored with the official target-identity macro-F1. The study
+name follows pipeline.py's run label (e.g. mt_bert-db-uw-sp), so each loss / weighting
+/ stack-prop variant is a separate study.
 """
 
 import argparse
@@ -31,10 +38,12 @@ from globals import INPUTS, SEED, TASKS
 from load_data import DataSelector, split_data, subsample
 from models.bert import Bert
 from models.llama import Llama
+from models.multitask import MultiTaskBert, MultiTaskLlama
 from paths import P_OUT, RAW_DATA_DICT
-from pipeline import parse_set
+from pipeline import parse_set, to_task_c_labels, tune_threshold
+from task_c_evaluation import calculate_task_c_metrics
 
-MODELS = {"llama": Llama, "bert": Bert}
+MODELS = {"llama": Llama, "bert": Bert, "mt_bert": MultiTaskBert, "mt_llama": MultiTaskLlama}
 
 
 # ---------------------------------------------------------------- search spaces
@@ -83,6 +92,18 @@ def suggest_bert(trial: optuna.Trial) -> dict[str, Any]:
         "weight_decay": trial.suggest_float("weight_decay", 0.0, 0.1),
     }
 
+def suggest_mt_bert(trial: optuna.Trial) -> dict[str, Any]:
+    """Same space for every identity loss / weighting / stack-prop variant. More epochs than
+    bert: in the section 6 Colab runs (3 epochs) the training loss was still falling, and the
+    tuned identity thresholds were very low (positive identities still get low probabilities)."""
+    return {
+        "learning_rate": trial.suggest_float("learning_rate", 1e-5, 5e-5, log=True),
+        "training_epochs": trial.suggest_int("training_epochs", 8, 16),
+        "train_batch_size": trial.suggest_categorical("train_batch_size", [16, 32]),
+        "weight_decay": trial.suggest_float("weight_decay", 0.0, 0.1),
+    }
+
+
 class _KeyProbe:
     """Stand-in trial that returns the first allowed value for each suggestion."""
     def suggest_categorical(self, name, choices): return choices[0]
@@ -93,12 +114,28 @@ def tuned_keys(space: str) -> set[str]:
     """Gets the names of the tuned hyperparameters"""
     return set(SEARCH_SPACES[space](_KeyProbe()))
 
-SEARCH_SPACES = {"llama": suggest_llama, "llama-lm": suggest_llama_lm, "bert": suggest_bert}
+SEARCH_SPACES = {
+    "llama": suggest_llama,
+    "llama-lm": suggest_llama_lm,
+    "bert": suggest_bert,
+    "mt_bert": suggest_mt_bert,
+    "mt_llama": suggest_llama,  # classification head, as llama
+}
 
 
 def space_name(model: str, fixed: dict[str, Any]) -> str:
     """Search space and study-name prefix: "llama-lm" for the LM head, else the model."""
     return f"{model}-lm" if fixed.get("head") == "lm" else model
+
+
+def study_label(model: str, fixed: dict[str, Any]) -> str:
+    """Study-name prefix: the search space, plus the multi-task variant as in pipeline.py's label."""
+    label = space_name(model, fixed)
+    params = MODELS[model](**fixed).get_params()
+    if "identity_loss" in params:
+        label += f"-{params['identity_loss']}" + ("-uw" if params["uncertainty_weighting"] else "")
+        label += "-sp" if params["stack_prop"] else ""
+    return label
 
 
 # ---------------------------------------------------------------- helpers
@@ -231,9 +268,10 @@ def main() -> None:
 
     X, y = subsample(X, y, args.sample, SEED)
 
+    task_c = args.target == "target"
     #TODO: Remove test set split, as test set will be provided seperately
-    X_rest, _, y_rest, _ = split_data(X, y, args.test_size, SEED)
-    X_train, X_dev, y_train, y_dev = split_data(X_rest, y_rest, args.dev_size, SEED)
+    X_rest, _, y_rest, _ = split_data(X, y, args.test_size, SEED, multi_label=task_c)
+    X_train, X_dev, y_train, y_dev = split_data(X_rest, y_rest, args.dev_size, SEED, multi_label=task_c)
     print(
         f"[data] {args.language} | input={args.input} | target={args.target} | "
         f"train={len(X_train)} dev={len(X_dev)} (test={len(X) - len(X_rest)} held out)"
@@ -242,7 +280,7 @@ def main() -> None:
     # 2. Study (SQLite, so it can be resumed)
     fixed = fixed_params(args)
     space = space_name(args.model, fixed)
-    name = f"{space}_{args.language}_{'+'.join(args.input)}_{args.target}"
+    name = f"{study_label(args.model, fixed)}_{args.language}_{'+'.join(args.input)}_{args.target}"
     out_dir = args.out_dir or P_OUT / "tuning" / name
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -301,8 +339,20 @@ def main() -> None:
             raise optuna.TrialPruned("CUDA out of memory")
         finally:
             model._release()
-            del model
             free_memory()
+
+        if task_c:
+            # Score at the initial identity threshold, then tune it on dev (as pipeline.py does)
+            gold = to_task_c_labels(y_dev)
+            default = calculate_task_c_metrics(gold, to_task_c_labels(model.decide(proba)))
+            threshold = tune_threshold(model, proba, y_dev)
+            scores = calculate_task_c_metrics(gold, to_task_c_labels(model.decide(proba, threshold)))
+            trial.set_user_attr("dev_macro_f1_default", default["target_identity_macro_f1"])
+            trial.set_user_attr("threshold", threshold)
+            trial.set_user_attr("dev_scores", scores)
+            f1 = scores["target_identity_macro_f1"]
+            print(f"[trial {trial.number}] dev scores = {scores} (threshold {threshold})", flush=True)
+            return f1
 
         y_dev_idx = np.searchsorted(classes, y_dev)
         f1_default = f1_score(y_dev_idx, proba.argmax(axis=1), average="macro")
@@ -340,7 +390,9 @@ def main() -> None:
         **{k: v for k, v in setup.items() if k != "fixed_params"},
         "best_trial": best.number,
         "n_completed_trials": len(completed),
+        "metric": "target_identity_macro_f1" if task_c else "macro_f1",
         "dev_macro_f1": best.value,
+        "dev_scores": best.user_attrs.get("dev_scores"),
         "dev_macro_f1_default_threshold": best.user_attrs.get("dev_macro_f1_default"),
         "params": params,
     }

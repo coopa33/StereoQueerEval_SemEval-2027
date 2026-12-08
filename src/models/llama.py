@@ -54,7 +54,7 @@ class Llama(_HFClassifier):
         r: int = 16,
         lora_alpha: int = 16,
         lora_dropout: float = 0.05,
-        eval_batch_size: int = 32,
+        eval_batch_size: int = 8,  # as train_batch_size: memory grows with batch x length
         threshold: float = 0.5,
         prompt: str | None = None,
         head: str = "cls",  # "cls" (score head) or "lm" (yes/no next-token logits)

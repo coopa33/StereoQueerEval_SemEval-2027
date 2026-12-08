@@ -258,6 +258,10 @@ class _HFClassifier(ClassifierMixin, BaseEstimator):
         self.model_.eval()
         device = next(self.model_.parameters()).device
         ds = self._to_ds(X)
+        # Longest texts first: batches of similar length need little padding, and the
+        # memory peak comes in the first batch instead of whenever a long text turns up
+        order = np.argsort([-len(ids) for ids in ds["input_ids"]], kind="stable")
+        ds = ds.select(order)
 
         probs = []
         for s in range(0, len(ds), self.eval_batch_size):
@@ -268,7 +272,7 @@ class _HFClassifier(ClassifierMixin, BaseEstimator):
             with torch.autocast("cuda", dtype=self._half_dtype(), enabled=self._cuda()):
                 logits = self._logits(self.model_(**batch)).float()
             probs.append(self._proba(logits).cpu().numpy())
-        return np.concatenate(probs, axis=0)
+        return np.concatenate(probs, axis=0)[np.argsort(order)]  # back to the input order
 
     def predict(self, X):
         proba = self.predict_proba(X)
