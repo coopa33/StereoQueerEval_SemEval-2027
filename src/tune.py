@@ -26,7 +26,8 @@ from sklearn.metrics import f1_score
 
 from globals import INPUTS, SEED, TASKS
 from load_data import DataSelector, split_data, subsample
-from models import Bert, Llama
+from models.bert import Bert
+from models.llama import Llama
 from paths import P_OUT, RAW_DATA_DICT
 
 MODELS = {"llama": Llama, "bert": Bert}

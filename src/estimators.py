@@ -17,7 +17,9 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.naive_bayes import ComplementNB
 from sklearn.pipeline import make_pipeline
 
-from models import Bert, Llama, MultiTaskBert, MultiTaskLlama
+from models.bert import Bert
+from models.llama import Llama
+from models.multitask import MultiTaskBert, MultiTaskLlama
 
 # name -> factory returning an unfitted estimator with default settings.
 # X is raw text, so classic sklearn models get a TF-IDF step in front; their
