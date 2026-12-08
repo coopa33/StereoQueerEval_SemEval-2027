@@ -9,7 +9,32 @@ from models.base import _HFClassifier
 from models.bert import Bert
 from models.llama import Llama
 from models.losses import db_loss
+from safetensors.torch import load_file
+from torch import nn
 from torch.utils.data import WeightedRandomSampler
+
+
+class StackPropHead(nn.Module):
+    """CLS-level stack-propagation head (Zhang & Weiss 2016; Qin et al. 2019), replacing
+    the model's Linear(d, k + n) classification head with the same input and output.
+
+    The target-type softmax p (k) is concatenated to the hidden state h (d) and fed to
+    the identity head: identity = W [h; p]. p is not detached, so the identity loss also
+    trains the target head. Works on the last dimension only, so it also fits Llama's
+    score head (applied to every token before pooling).
+    """
+
+    def __init__(self, head: nn.Linear, k: int):
+        super().__init__()
+        d, out = head.in_features, head.out_features
+        self.target = nn.Linear(d, k)
+        self.identity = nn.Linear(d + k, out - k)
+        self.to(head.weight.device, head.weight.dtype)
+
+    def forward(self, h):
+        t = self.target(h)
+        return torch.cat([t, self.identity(torch.cat([h, t.softmax(-1)], dim=-1))], dim=-1)
+
 
 class _MultiTask(_HFClassifier):
     """Shared encoder for subtask C: target type (multi-class) and identity (multi-label).
@@ -31,6 +56,9 @@ class _MultiTask(_HFClassifier):
     s = log(sigma^2) per task, trained at `log_vars_lr` without weight decay (the
     encoder's fine-tuning rate would leave them near 0). Without it the losses are summed.
 
+    With `stack_prop` the single linear head is replaced by `StackPropHead`: the identity
+    head also receives the target-type probabilities.
+
     Mix in before Bert or Llama (cls head).
     """
 
@@ -41,6 +69,14 @@ class _MultiTask(_HFClassifier):
     uncertainty_weighting = True
     log_vars_lr = 1e-2
     class_aware_sampling = True
+    stack_prop = False
+
+    def _load_base_model(self, name, tokenizer):
+        model = super()._load_base_model(name, tokenizer)
+        if self.stack_prop:
+            attr = "score" if hasattr(model, "score") else "classifier"  # Llama / BERT
+            setattr(model, attr, StackPropHead(getattr(model, attr), self.n_target_type))
+        return model
 
     def _train_sampler(self, y):
         if not self.class_aware_sampling:
@@ -148,7 +184,7 @@ class MultiTaskBert(_MultiTask, Bert):
         uncertainty_weighting: bool = True,
         log_vars_lr: float = 1e-2,
         class_aware_sampling: bool = True,
-
+        stack_prop: bool = False,
     ):
         super().__init__(
             model_type=model_type,
@@ -168,6 +204,15 @@ class MultiTaskBert(_MultiTask, Bert):
         self.uncertainty_weighting = uncertainty_weighting
         self.log_vars_lr = log_vars_lr
         self.class_aware_sampling = class_aware_sampling
+        self.stack_prop = stack_prop
+
+    def _load_trained_model(self, tokenizer):
+        model = super()._load_trained_model(tokenizer)
+        if self.stack_prop:
+            # from_pretrained drops the saved StackPropHead weights (it builds a Linear head):
+            # load them into the new head; non-strict because log_vars is saved but not rebuilt
+            model.load_state_dict(load_file(f"{self.load_path}/model.safetensors"), strict=False)
+        return model
 
 class MultiTaskLlama(_MultiTask, Llama):
     _output_name = "mt_llama"

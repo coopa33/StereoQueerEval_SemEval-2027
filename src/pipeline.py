@@ -213,6 +213,7 @@ def build_model(args: argparse.Namespace) -> tuple[Any, str]:
         label = f"{args.model}-lm" if params.get("head") == "lm" else args.model
         if "identity_loss" in params:
             label += f"-{params['identity_loss']}" + ("-uw" if params["uncertainty_weighting"] else "")
+            label += "-sp" if params["stack_prop"] else ""
         return model, label
 
     specs = [parse_estimator(item) for item in args.estimator]
