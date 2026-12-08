@@ -23,6 +23,7 @@ Example:
 import argparse
 import ast
 import hashlib
+import inspect
 import json
 import subprocess
 from datetime import datetime
@@ -189,6 +190,18 @@ def add_run_settings(spec: dict[str, Any], args: argparse.Namespace, subdir: str
         spec["params"].setdefault(key, value)
 
 
+def run_label(name: str, params: dict[str, Any]) -> str:
+    """Tell LM-head runs and multi-task variants apart in logs, file names and tuning studies."""
+    label = f"{name}-lm" if params.get("head") == "lm" else name
+    if "identity_loss" in params:
+        label += f"-{params['identity_loss']}" + ("-uw" if params["uncertainty_weighting"] else "")
+    label += "-sp" if params.get("stack_prop") else ""
+    label += f"-{params['routing']}" if "routing" in params else ""
+    if "conditioning" in params:
+        label += f"-{params['conditioning']}-tf{params['teacher_forcing']}"
+    return label
+
+
 def to_task_c_labels(y) -> list[str]:
     """Indicator rows (target type, then identities) -> "group_l,g" strings."""
     k = len(TARGET_CLASSES)
@@ -208,13 +221,7 @@ def build_model(args: argparse.Namespace) -> tuple[Any, str]:
         check_params_file(spec, args)
         add_run_settings(spec, args, subdir=None)
         model = build_estimator(spec["type"], spec["params_file"], spec["params"])
-        # Tell LM-head runs and multi-task loss variants apart in logs and file names
-        params = model.get_params()
-        label = f"{args.model}-lm" if params.get("head") == "lm" else args.model
-        if "identity_loss" in params:
-            label += f"-{params['identity_loss']}" + ("-uw" if params["uncertainty_weighting"] else "")
-            label += "-sp" if params["stack_prop"] else ""
-        return model, label
+        return model, run_label(args.model, model.get_params())
 
     specs = [parse_estimator(item) for item in args.estimator]
     by_name = {spec["name"]: spec for spec in specs}
@@ -317,8 +324,15 @@ def main() -> None:
     print(classification_report(**report))
     scores: dict[str, Any] = {"classification_report": classification_report(**report, output_dict=True)}
     if task_c:
+        y_gold = None
+        if "target" in inspect.signature(model.predict_proba).parameters:
+            # Identities conditioned on / routed by the gold target type: the upper bound. The gap
+            # to identity_macro_f1 (predicted target type) is what target-type errors cost
+            y_gold = to_task_c_labels(model.decide(model.predict_proba(X_test, target=y_test[:, : len(TARGET_CLASSES)])))
         y_test, y_pred = to_task_c_labels(y_test), to_task_c_labels(y_pred)
         scores.update(calculate_task_c_metrics(y_test, y_pred))
+        if y_gold is not None:
+            scores["identity_macro_f1_gold_target"] = calculate_task_c_metrics(y_test, y_gold)["identity_macro_f1"]
     else:
         scores["macro_f1"] = float(f1_score(y_test, y_pred, average="macro"))
     for metric, value in scores.items():

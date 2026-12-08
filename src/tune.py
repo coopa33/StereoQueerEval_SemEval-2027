@@ -36,14 +36,13 @@ from sklearn.metrics import f1_score
 
 from globals import INPUTS, SEED, TASKS
 from load_data import DataSelector, split_data, subsample
-from models.bert import Bert
-from models.llama import Llama
-from models.multitask import MultiTaskBert, MultiTaskLlama
+from estimators import ESTIMATORS
 from paths import P_OUT, RAW_DATA_DICT
-from pipeline import parse_set, to_task_c_labels, tune_threshold
+from pipeline import parse_set, run_label, to_task_c_labels, tune_threshold
 from task_c_evaluation import calculate_task_c_metrics
 
-MODELS = {"llama": Llama, "bert": Bert, "mt_bert": MultiTaskBert, "mt_llama": MultiTaskLlama}
+TUNABLE = ["llama", "bert", "mt_bert", "mt_llama", "branch_bert", "bh_bert", "cond_bert", "gen_llama"]
+MODELS = {name: ESTIMATORS[name] for name in TUNABLE}
 
 
 # ---------------------------------------------------------------- search spaces
@@ -120,6 +119,11 @@ SEARCH_SPACES = {
     "bert": suggest_bert,
     "mt_bert": suggest_mt_bert,
     "mt_llama": suggest_llama,  # classification head, as llama
+    # The other subtask C Berts: same settings as mt_bert (branch_bert passes them to all three Berts)
+    "branch_bert": suggest_mt_bert,
+    "bh_bert": suggest_mt_bert,
+    "cond_bert": suggest_mt_bert,
+    "gen_llama": suggest_llama_lm,  # generates the answer with the LM head
 }
 
 
@@ -129,13 +133,8 @@ def space_name(model: str, fixed: dict[str, Any]) -> str:
 
 
 def study_label(model: str, fixed: dict[str, Any]) -> str:
-    """Study-name prefix: the search space, plus the multi-task variant as in pipeline.py's label."""
-    label = space_name(model, fixed)
-    params = MODELS[model](**fixed).get_params()
-    if "identity_loss" in params:
-        label += f"-{params['identity_loss']}" + ("-uw" if params["uncertainty_weighting"] else "")
-        label += "-sp" if params["stack_prop"] else ""
-    return label
+    """Study-name prefix: pipeline.py's run label, so each multi-task variant gets its own study."""
+    return run_label(model, MODELS[model](**fixed).get_params())
 
 
 # ---------------------------------------------------------------- helpers

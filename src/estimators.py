@@ -19,6 +19,10 @@ from sklearn.pipeline import make_pipeline
 
 from models.bert import Bert
 from models.llama import Llama
+from models.branch_heads import BranchHeadsBert
+from models.branch_pipeline import BranchPipelineBert
+from models.conditioned import ConditionedBert
+from models.generative import GenerativeLlama
 from models.multitask import MultiTaskBert, MultiTaskLlama
 
 # name -> factory returning an unfitted estimator with default settings.
@@ -30,6 +34,12 @@ ESTIMATORS: dict[str, Callable[[], BaseEstimator]] = {
     # Subtask C (--target target): target type + identity on one shared encoder
     "mt_bert": MultiTaskBert,
     "mt_llama": MultiTaskLlama,
+    # Subtask C, target type -> identity: pipeline with one identity Bert per target type,
+    # one identity head per target type, one identity head conditioned on it, generative Llama
+    "branch_bert": BranchPipelineBert,
+    "bh_bert": BranchHeadsBert,
+    "cond_bert": ConditionedBert,
+    "gen_llama": GenerativeLlama,
     "tfidf_logreg": lambda: make_pipeline(
         TfidfVectorizer(), LogisticRegression(max_iter=1000)
     ),
