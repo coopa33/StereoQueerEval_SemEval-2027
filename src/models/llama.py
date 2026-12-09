@@ -172,6 +172,8 @@ class Llama(_HFClassifier):
     def _load_trained_model(self, tokenizer):
         """Load the base model, then the saved LoRA adapter (+ head) on top."""
         assert self.load_path is not None
+        if self.load_path == self.model_type:  # zero-shot: the pretrained model as is
+            return self._load_base_model(self.model_type, tokenizer)
         saved = PeftConfig.from_pretrained(self.load_path).task_type
         if (saved == TaskType.CAUSAL_LM) != (self.head == "lm"):
             raise ValueError(f"{self.load_path} holds a {saved} adapter, which does not match head={self.head!r}.")

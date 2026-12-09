@@ -116,3 +116,42 @@ def table(runs: pd.DataFrame, per_label: bool = False, metrics: list[str] | None
     }, index=summary.index)
     out.insert(0, ("n",) + ("",) * (out.columns.nlevels - 1), summary[("n", "")])
     return out
+
+
+def latex(runs: pd.DataFrame, per_label: bool = False, caption: str = "", label: str = "") -> str:
+    """`table` as booktabs LaTeX ("mean ± moe"): the averages (column groups: parts), or with `per_label`
+    one table per part and metric (columns: classes). Needs \\usepackage{booktabs, adjustbox}."""
+    summary = summarize(runs)
+    keys = [k for k in summary.columns.get_level_values(0).unique() if k != "n" and (k.split("/")[1] != "all") == per_label]
+    if per_label:
+        tables = {}
+        for k in keys:
+            part, cls, metric = k.split("/")
+            tables.setdefault((part, metric), []).append((cls, k))
+        return "\n\n".join(
+            _latex_table(summary, [(f"{part} {metric}", cols)], f"{caption} {part}, {metric} per class.", f"{label}-{part}-{metric}")
+            for (part, metric), cols in tables.items()
+        )
+    groups = {}
+    for k in keys:
+        groups.setdefault(k.split("/")[0], []).append((k.split("/")[2], k))
+    return _latex_table(summary, list(groups.items()), caption, label)
+
+
+def _latex_table(summary: pd.DataFrame, groups: list[tuple[str, list[tuple[str, str]]]], caption: str, label: str) -> str:
+    tex = lambda s: str(s).replace("_", r"\_")
+    keys = [k for _, cols in groups for _, k in cols]
+    head, rules, start = ["", ""], [], 3
+    for title, cols in groups:
+        head.append(rf"\multicolumn{{{len(cols)}}}{{c}}{{{tex(title)}}}")
+        rules.append(rf"\cmidrule(lr){{{start}-{start + len(cols) - 1}}}")
+        start += len(cols)
+    lines = [r"\begin{table}[ht]", r"\centering", rf"\caption{{{caption}}}", rf"\label{{{label}}}",
+             r"\begin{adjustbox}{max width=\textwidth}", rf"\begin{{tabular}}{{lr{'c' * len(keys)}}}", r"\toprule",
+             " & ".join(head) + r" \\", "".join(rules),
+             " & ".join(["Model", "$n$"] + [tex(t) for _, cols in groups for t, _ in cols]) + r" \\", r"\midrule"]
+    for model, row in summary.iterrows():
+        cells = [rf"{row[(k, 'mean')]:.3f} {{\scriptsize $\pm$ {row[(k, 'moe')]:.3f}}}" for k in keys]
+        lines.append(" & ".join([tex(model), str(int(row[("n", "")]))] + cells) + r" \\")
+    lines += [r"\bottomrule", r"\end{tabular}", r"\end{adjustbox}", r"\end{table}"]
+    return "\n".join(lines)

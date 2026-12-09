@@ -112,6 +112,11 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Train on a bootstrap sample of the training split (drawn with --seed), e.g. for ensembles.",
     )
+    p.add_argument(
+        "--zero-shot",
+        action="store_true",
+        help="No training: score the pretrained model (llama with head=lm and a prompt) on all rows.",
+    )
     p.add_argument("--use-cuda", action="store_true")
     p.add_argument("--save-path", default=None, help="Directory to save the model.")
     p.add_argument(
@@ -312,7 +317,10 @@ def main() -> None:
     )
     X, y = subsample(X, y, args.sample, SEED)
     task_c = args.target == "target"
-    X_train, X_test, y_train, y_test = split_data(X, y, args.test_size, SEED, multi_label=task_c)
+    if args.zero_shot:
+        X_train, X_test, y_train, y_test = X, X, y, y  # fit() only reads the classes
+    else:
+        X_train, X_test, y_train, y_test = split_data(X, y, args.test_size, SEED, multi_label=task_c)
     if args.bootstrap:
         idx = np.random.default_rng(args.seed).integers(0, len(X_train), len(X_train))
         X_train, y_train = X_train[idx], y_train[idx]
@@ -323,6 +331,9 @@ def main() -> None:
 
     # 2. Train (or load) the model
     model, label = build_model(args)
+    if args.zero_shot:
+        model.set_params(load_path=model.model_type)  # the pretrained model, no adapter
+        label += "-zeroshot"
     print(f"[model] {label} | {model}")
     model.fit(X_train, y_train)
 
@@ -377,7 +388,7 @@ def main() -> None:
     print(f"[save] predictions -> {out_path}")
 
     # 5. Save the run config and scores next to the predictions (same name, .json)
-    config = run_config(args, model, label, len(X_train), len(X_test))
+    config = run_config(args, model, label, 0 if args.zero_shot else len(X_train), len(X_test))
     config["seed"] = args.seed
     config["classes"] = [str(c) for c in names]  # order of the p_* columns
     config["scores"] = scores
