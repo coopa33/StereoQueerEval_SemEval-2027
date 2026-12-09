@@ -101,18 +101,24 @@ class _MultiTask(_HFClassifier):
             self.log_vars_ = model.log_vars
         return model
 
+    def _own_lr(self, model) -> list[tuple[torch.nn.Parameter, float]]:
+        """Parameters trained at their own learning rate (and without weight decay)."""
+        return [(model.log_vars, self.log_vars_lr)] if self.uncertainty_weighting else []
+
     def _optimizer(self, trainer, model):
-        if not self.uncertainty_weighting:
+        own = self._own_lr(model)
+        if not own:
             return None
-        # As the Trainer's default AdamW (decay / no-decay groups), plus log_vars at their own rate
+        # As the Trainer's default AdamW (decay / no-decay groups), plus the own-rate parameters
         decay = set(trainer.get_decay_parameter_names(model))
-        params = [(n, p) for n, p in model.named_parameters() if p.requires_grad and p is not model.log_vars]
+        skip = {id(p) for p, _ in own}
+        params = [(n, p) for n, p in model.named_parameters() if p.requires_grad and id(p) not in skip]
         return torch.optim.AdamW(
             [
                 {"params": [p for n, p in params if n in decay], "weight_decay": self.weight_decay},
                 {"params": [p for n, p in params if n not in decay], "weight_decay": 0.0},
-                {"params": [model.log_vars], "lr": self.log_vars_lr, "weight_decay": 0.0},
-            ],
+            ]
+            + [{"params": [p], "lr": lr, "weight_decay": 0.0} for p, lr in own],
             lr=self.learning_rate,
         )
 
@@ -180,13 +186,13 @@ class MultiTaskBert(_MultiTask, Bert):
         threshold: float = 0.5,
         save_path: str | None = None,
         load_path: str | None = None,
+        seed: int = SEED,
         use_cuda: bool = False,
         identity_loss: str = "bce",
         uncertainty_weighting: bool = False,
         log_vars_lr: float = 1e-2,
         class_aware_sampling: bool = False,
         stack_prop: bool = False,
-        seed: int = SEED,
     ):
         super().__init__(
             model_type=model_type,
@@ -200,13 +206,13 @@ class MultiTaskBert(_MultiTask, Bert):
             threshold=threshold,
             save_path=save_path,
             load_path=load_path,
+            seed=seed,
             use_cuda=use_cuda,
         )
         self.identity_loss = identity_loss
         self.uncertainty_weighting = uncertainty_weighting
         self.log_vars_lr = log_vars_lr
         self.class_aware_sampling = class_aware_sampling
-            seed=seed,
         self.stack_prop = stack_prop
 
     def _load_trained_model(self, tokenizer):

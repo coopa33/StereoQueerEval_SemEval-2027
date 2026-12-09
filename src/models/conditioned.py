@@ -15,7 +15,8 @@ class ConditionedHead(nn.Module):
     replacing the model's Linear(d, k + n) classification head.
 
     "concat": identity = W [h; c]. "film": h' = gamma(c) * h + beta(c), identity = W h',
-    with gamma = 1 + Linear(c) and beta = Linear(c) zero-initialised (identity transform).
+    with gamma = 1 + Linear(c) and beta = Linear(c) zero-initialised (identity transform),
+    trained at its own learning rate (`ConditionedBert.film_lr`).
     Labels do not reach the model's forward, so the identity logits come for every c at once:
     [t (k) | i(onehot 0) (n) | ... | i(onehot k-1) (n) | i(P(g)) (n)]; the loss and
     predict_proba pick one. P(g) is not detached, so the identity loss also trains the target head.
@@ -56,6 +57,8 @@ class ConditionedBert(MultiTaskBert):
     (counted as micro-batches // gradient_accumulation_steps, out of the Trainer's
     max_steps) in which the identity head gets the gold one-hot g; afterwards, and at
     inference, it gets the predicted P(g), so it sees noisy g before test time.
+    film_lr: learning rate of the zero-initialised FiLM layer (no weight decay). At the encoder's
+    rate (2e-5) gamma and beta move by at most ~0.01 in a run, so FiLM would stay the identity.
     """
 
     _output_name = "cond_bert"
@@ -73,14 +76,15 @@ class ConditionedBert(MultiTaskBert):
         threshold: float = 0.5,
         save_path: str | None = None,
         load_path: str | None = None,
+        seed: int = SEED,
         use_cuda: bool = False,
         identity_loss: str = "bce",
         uncertainty_weighting: bool = False,
-        seed: int = SEED,
         log_vars_lr: float = 1e-2,
         class_aware_sampling: bool = False,
         conditioning: str = "concat",
         teacher_forcing: float = 0.5,
+        film_lr: float = 1e-3,
     ):
         super().__init__(
             model_type=model_type,
@@ -94,20 +98,27 @@ class ConditionedBert(MultiTaskBert):
             threshold=threshold,
             save_path=save_path,
             load_path=load_path,
+            seed=seed,
             use_cuda=use_cuda,
             identity_loss=identity_loss,
             uncertainty_weighting=uncertainty_weighting,
             log_vars_lr=log_vars_lr,
-            seed=seed,
             class_aware_sampling=class_aware_sampling,
         )
         self.conditioning = conditioning
         self.teacher_forcing = teacher_forcing
+        self.film_lr = film_lr
 
     def _load_base_model(self, name, tokenizer):
         model = super()._load_base_model(name, tokenizer)
         model.classifier = ConditionedHead(model.classifier, self.n_target_type, self.conditioning)
         return model
+
+    def _own_lr(self, model):
+        own = super()._own_lr(model)
+        if self.conditioning == "film":
+            own += [(p, self.film_lr) for p in model.classifier.film.parameters()]
+        return own
 
     def _load_trained_model(self, tokenizer):
         model = super()._load_trained_model(tokenizer)
