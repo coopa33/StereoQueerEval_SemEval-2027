@@ -41,7 +41,7 @@ from paths import P_OUT, RAW_DATA_DICT
 from pipeline import parse_set, run_label, to_task_c_labels, tune_threshold
 from task_c_evaluation import calculate_task_c_metrics
 
-TUNABLE = ["llama", "bert", "mt_bert", "mt_llama", "branch_bert", "bh_bert", "cond_bert", "gen_llama"]
+TUNABLE = ["llama", "bert", "mt_bert", "mt_llama", "branch_bert", "bh_bert", "cond_bert", "chain_bert", "gen_llama"]
 MODELS = {name: ESTIMATORS[name] for name in TUNABLE}
 
 
@@ -123,6 +123,7 @@ SEARCH_SPACES = {
     "branch_bert": suggest_mt_bert,
     "bh_bert": suggest_mt_bert,
     "cond_bert": suggest_mt_bert,
+    "chain_bert": suggest_mt_bert,
     "gen_llama": suggest_llama_lm,  # generates the answer with the LM head
 }
 

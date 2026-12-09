@@ -208,6 +208,8 @@ def run_label(name: str, params: dict[str, Any]) -> str:
     label += f"-{params['routing']}" if "routing" in params else ""
     if "conditioning" in params:
         label += f"-{params['conditioning']}-tf{params['teacher_forcing']}"
+    if "n_chains" in params:
+        label += f"-{params['propagation']}-m{params['n_chains']}"
     return label
 
 

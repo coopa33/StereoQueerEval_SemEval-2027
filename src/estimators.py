@@ -21,6 +21,7 @@ from models.bert import Bert
 from models.llama import Llama
 from models.branch_heads import BranchHeadsBert
 from models.branch_pipeline import BranchPipelineBert
+from models.chain import ChainBert
 from models.conditioned import ConditionedBert
 from models.generative import GenerativeLlama
 from models.multitask import MultiTaskBert, MultiTaskLlama
@@ -39,6 +40,8 @@ ESTIMATORS: dict[str, Callable[[], BaseEstimator]] = {
     "branch_bert": BranchPipelineBert,
     "bh_bert": BranchHeadsBert,
     "cond_bert": ConditionedBert,
+    # Classifier chain(s) over target type and identities as heads on one encoder (ECC if n_chains > 1)
+    "chain_bert": ChainBert,
     "gen_llama": GenerativeLlama,
     "tfidf_logreg": lambda: make_pipeline(
         TfidfVectorizer(), LogisticRegression(max_iter=1000)
