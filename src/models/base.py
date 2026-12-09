@@ -25,13 +25,13 @@ from transformers import logging as hf_logging
 
 from paths import P_OUT
 
+
 class _OneLineProgress(ProgressCallback):
     """Progress bar that shows the latest loss on the bar instead of printing a line per log."""
 
     def on_log(self, args, state, control, logs=None, **kwargs):
         if self.training_bar is not None and "loss" in logs:
             self.training_bar.set_postfix(loss=f"{logs['loss']:.4f}")
-
 
 
 class _HFClassifier(ClassifierMixin, BaseEstimator):
