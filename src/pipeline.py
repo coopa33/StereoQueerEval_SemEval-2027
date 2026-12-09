@@ -39,6 +39,7 @@ from sklearn.metrics import classification_report, f1_score
 from estimators import ESTIMATORS, build_ensemble, build_estimator, load_tuned
 from globals import IDENTITY_CLASSES, INPUTS, SEED, TARGET_CLASSES, TASKS
 from load_data import DataSelector, split_data, subsample
+from metrics import score, score_task_c
 from paths import P_OUT, P_RAW, RAW_DATA_DICT
 from task_c_evaluation import calculate_task_c_metrics
 
@@ -100,13 +101,13 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help="Prompt template with a {text} placeholder, for estimators that take a prompt.",
     )
-    p.add_argument("--use-cuda", action="store_true")
     p.add_argument(
         "--seed",
         type=int,
         default=SEED,
         help="Training seed (weight init, data order). The train/test split always uses the global SEED.",
     )
+    p.add_argument("--use-cuda", action="store_true")
     p.add_argument("--save-path", default=None, help="Directory to save the model.")
     p.add_argument(
         "--load-path", default=None, help="Load a saved model instead of training."
@@ -179,8 +180,8 @@ def add_run_settings(spec: dict[str, Any], args: argparse.Namespace, subdir: str
     accepted = ESTIMATORS[spec["type"]]().get_params()
     run = {
         "use_cuda": args.use_cuda or None,
-        # rstrip: a file's final newline would otherwise follow the prompt's cue (e.g. "Answer:")
         "seed": args.seed,
+        # rstrip: a file's final newline would otherwise follow the prompt's cue (e.g. "Answer:")
         "prompt": args.prompt_file.read_text().rstrip() if args.prompt_file else None,
         "save_path": args.save_path,
         "load_path": args.load_path,
@@ -229,7 +230,7 @@ def build_model(args: argparse.Namespace) -> tuple[Any, str]:
         check_params_file(spec, args)
         add_run_settings(spec, args, subdir=None)
         model = build_estimator(spec["type"], spec["params_file"], spec["params"])
-        return model, run_label(args.model, model.get_params())
+        return model, run_label(args.model, model.get_params()) + ("-tuned" if args.params_file else "")
 
     specs = [parse_estimator(item) for item in args.estimator]
     by_name = {spec["name"]: spec for spec in specs}
@@ -337,14 +338,16 @@ def main() -> None:
             # Identities conditioned on / routed by the gold target type: the upper bound. The gap
             # to identity_macro_f1 (predicted target type) is what target-type errors cost
             y_gold = to_task_c_labels(model.decide(model.predict_proba(X_test, target=y_test[:, : len(TARGET_CLASSES)])))
+        scores["metrics"] = score_task_c(y_test, y_pred)
         y_test, y_pred = to_task_c_labels(y_test), to_task_c_labels(y_pred)
         scores.update(calculate_task_c_metrics(y_test, y_pred))
         if y_gold is not None:
             scores["identity_macro_f1_gold_target"] = calculate_task_c_metrics(y_test, y_gold)["identity_macro_f1"]
     else:
         scores["macro_f1"] = float(f1_score(y_test, y_pred, average="macro"))
+        scores["metrics"] = score(args.target, y_test, y_pred, [str(c) for c in model.classes_])
     for metric, value in scores.items():
-        if metric != "classification_report":
+        if metric not in ("classification_report", "metrics"):
             print(f"[eval] {metric} = {value:.4f}")
 
     # 4. Save predictions
@@ -364,10 +367,10 @@ def main() -> None:
 
     # 5. Save the run config and scores next to the predictions (same name, .json)
     config = run_config(args, model, label, len(X_train), len(X_test))
+    config["seed"] = args.seed
     config["classes"] = [str(c) for c in names]  # order of the p_* columns
     config["scores"] = scores
     if task_c:
-    config["seed"] = args.seed
         # model.threshold (in estimator params) is now the tuned one; pass it with --set threshold=... to reuse
         config["threshold"] = {
             **threshold,
