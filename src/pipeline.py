@@ -107,6 +107,11 @@ def parse_args() -> argparse.Namespace:
         default=SEED,
         help="Training seed (weight init, data order). The train/test split always uses the global SEED.",
     )
+    p.add_argument(
+        "--bootstrap",
+        action="store_true",
+        help="Train on a bootstrap sample of the training split (drawn with --seed), e.g. for ensembles.",
+    )
     p.add_argument("--use-cuda", action="store_true")
     p.add_argument("--save-path", default=None, help="Directory to save the model.")
     p.add_argument(
@@ -232,7 +237,8 @@ def build_model(args: argparse.Namespace) -> tuple[Any, str]:
         check_params_file(spec, args)
         add_run_settings(spec, args, subdir=None)
         model = build_estimator(spec["type"], spec["params_file"], spec["params"])
-        return model, run_label(args.model, model.get_params()) + ("-tuned" if args.params_file else "")
+        label = run_label(args.model, model.get_params()) + ("-tuned" if args.params_file else "")
+        return model, label + ("-boot" if args.bootstrap else "")
 
     specs = [parse_estimator(item) for item in args.estimator]
     by_name = {spec["name"]: spec for spec in specs}
@@ -307,6 +313,9 @@ def main() -> None:
     X, y = subsample(X, y, args.sample, SEED)
     task_c = args.target == "target"
     X_train, X_test, y_train, y_test = split_data(X, y, args.test_size, SEED, multi_label=task_c)
+    if args.bootstrap:
+        idx = np.random.default_rng(args.seed).integers(0, len(X_train), len(X_train))
+        X_train, y_train = X_train[idx], y_train[idx]
     print(
         f"[data] {args.language} | input={args.input} | target={args.target} | "
         f"train={len(X_train)} test={len(X_test)}"

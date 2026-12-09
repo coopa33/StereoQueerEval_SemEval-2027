@@ -56,11 +56,34 @@ def load_runs(pred_dir, language: str, target: str, labels: list[str] | None = N
             or (labels is not None and config["label"] not in labels)
         ):
             continue
-        rows.append({"label": config["label"], "seed": config["seed"], **config["scores"]["metrics"]})
+        rows.append({"label": config["label"], "seed": config["seed"], "path": path, **config["scores"]["metrics"]})
     runs = pd.DataFrame(rows).drop_duplicates(["label", "seed"], keep="last")
     if labels is not None:
         runs = runs.set_index("label").loc[[l for l in labels if l in set(runs["label"])]].reset_index()
     return runs
+
+
+def ensemble_runs(pred_dir, language: str, label: str, members: int) -> pd.DataFrame:
+    """Subtask C ensembles of independent runs, as `load_runs` rows: the runs of `label` with
+    seeds e * members ... (e + 1) * members - 1 form ensemble e. Each averages its members' test
+    probabilities, tunes the identity threshold on them (as the pipeline does per run) and is
+    scored. Label: `<label>-ecc<members>`; "seed": the ensemble's number."""
+    from models.multitask import MultiTaskBert  # here: pipeline imports this module
+    from pipeline import tune_threshold
+    from task_c_evaluation import parse_label
+
+    runs = load_runs(pred_dir, language, "target", [label])
+    names = [f"p_{c}" for c in TARGET_CLASSES + IDENTITY_CLASSES]
+    rows = []
+    for e, group in runs.groupby(runs["seed"] // members):
+        preds = [pd.read_csv(path.with_suffix(".csv")) for path in group["path"]]
+        proba = np.mean([p[names].to_numpy() for p in preds], axis=0)
+        gold = [parse_label(g) for g in preds[0]["gold"]]
+        y = np.array([[t == c for c in TARGET_CLASSES] + [c in ids for c in IDENTITY_CLASSES] for t, ids in gold], dtype=int)
+        model = MultiTaskBert()  # only for decide(): argmax target type, identities >= threshold, at least the top one
+        pred = model.decide(proba, tune_threshold(model, proba, y))
+        rows.append({"label": f"{label}-ecc{members}", "seed": e, "members": len(group), **score_task_c(y, pred)})
+    return pd.DataFrame(rows)
 
 
 def summarize(runs: pd.DataFrame, confidence: float = 0.95) -> pd.DataFrame:
@@ -68,7 +91,7 @@ def summarize(runs: pd.DataFrame, confidence: float = 0.95) -> pd.DataFrame:
 
     Columns: MultiIndex (score, "mean" | "moe"), plus ("n", "") with the number of seeds.
     """
-    groups = runs.drop(columns="seed").groupby("label", sort=False)
+    groups = runs.drop(columns=["seed", "path", "members"], errors="ignore").groupby("label", sort=False)
     n = groups.size()
     t = stats.t.ppf((1 + confidence) / 2, n - 1)
     mean, sem = groups.mean(), groups.sem()
