@@ -85,8 +85,8 @@ def suggest_llama_lm(trial: optuna.Trial) -> dict[str, Any]:
 def suggest_bert(trial: optuna.Trial) -> dict[str, Any]:
     return {
         "learning_rate": trial.suggest_float("learning_rate", 1e-5, 5e-5, log=True),
-        # Up to 6: subtasks A/B have only ~1.5-2k training rows per language
-        "training_epochs": trial.suggest_int("training_epochs", 2, 6),
+        # Around the class default of 8; subtasks A/B have only ~1.5-2k training rows per language
+        "training_epochs": trial.suggest_int("training_epochs", 2, 10),
         "train_batch_size": trial.suggest_categorical("train_batch_size", [16, 32]),
         "weight_decay": trial.suggest_float("weight_decay", 0.0, 0.1),
     }
