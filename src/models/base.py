@@ -23,7 +23,6 @@ from transformers import (
 )
 from transformers import logging as hf_logging
 
-from globals import SEED
 from paths import P_OUT
 
 class _OneLineProgress(ProgressCallback):
@@ -60,6 +59,7 @@ class _HFClassifier(ClassifierMixin, BaseEstimator):
     prompt: str | None = None  # only Llama exposes it; Bert keeps None
     save_path: str | None
     load_path: str | None
+    seed: int
     use_cuda: bool
 
     # === hooks ===
@@ -183,7 +183,7 @@ class _HFClassifier(ClassifierMixin, BaseEstimator):
 
     def _train(self, X, y):
         # The new head and LoRA weights are initialised before the Trainer seeds anything
-        set_seed(SEED)
+        set_seed(self.seed)
         tokenizer = self._load_tokenizer(self.model_type)
         model = self._load_base_model(self.model_type, tokenizer)
         model = self._prepare_for_training(model)
@@ -209,7 +209,7 @@ class _HFClassifier(ClassifierMixin, BaseEstimator):
             train_sampling_strategy="group_by_length",
             save_strategy="no",
             report_to="none",
-            seed=SEED,
+            seed=self.seed,
             use_cpu=not cuda,
         )
 

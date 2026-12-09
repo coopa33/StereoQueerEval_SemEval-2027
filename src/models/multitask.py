@@ -3,6 +3,7 @@ import torch
 import torch.nn.functional as F
 
 from globals import (
+    SEED,
     TARGET_CLASSES,
 )
 from models.base import _HFClassifier
@@ -185,6 +186,7 @@ class MultiTaskBert(_MultiTask, Bert):
         log_vars_lr: float = 1e-2,
         class_aware_sampling: bool = False,
         stack_prop: bool = False,
+        seed: int = SEED,
     ):
         super().__init__(
             model_type=model_type,
@@ -204,6 +206,7 @@ class MultiTaskBert(_MultiTask, Bert):
         self.uncertainty_weighting = uncertainty_weighting
         self.log_vars_lr = log_vars_lr
         self.class_aware_sampling = class_aware_sampling
+            seed=seed,
         self.stack_prop = stack_prop
 
     def _load_trained_model(self, tokenizer):

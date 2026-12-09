@@ -4,6 +4,7 @@ import torch.nn.functional as F
 from safetensors.torch import load_file
 from torch import nn
 
+from globals import SEED
 from models.multitask import MultiTaskBert
 
 
@@ -49,6 +50,7 @@ class BranchHeadsBert(MultiTaskBert):
         threshold: float = 0.5,
         save_path: str | None = None,
         load_path: str | None = None,
+        seed: int = SEED,
         use_cuda: bool = False,
         identity_loss: str = "bce",
         uncertainty_weighting: bool = False,
@@ -68,6 +70,7 @@ class BranchHeadsBert(MultiTaskBert):
             threshold=threshold,
             save_path=save_path,
             load_path=load_path,
+            seed=seed,
             use_cuda=use_cuda,
             identity_loss=identity_loss,
             uncertainty_weighting=uncertainty_weighting,

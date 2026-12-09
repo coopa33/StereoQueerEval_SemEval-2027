@@ -1,3 +1,4 @@
+from globals import SEED
 from models.base import _HFClassifier
 
 class Bert(_HFClassifier):
@@ -23,6 +24,7 @@ class Bert(_HFClassifier):
         threshold: float = 0.5,
         save_path: str | None = None,
         load_path: str | None = None,
+        seed: int = SEED,
         use_cuda: bool = False,
     ):
         self.model_type = model_type
@@ -36,5 +38,6 @@ class Bert(_HFClassifier):
         self.threshold = threshold
         self.save_path = save_path
         self.load_path = load_path
+        self.seed = seed
         self.use_cuda = use_cuda
 

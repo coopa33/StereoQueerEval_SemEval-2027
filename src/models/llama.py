@@ -17,6 +17,7 @@ from transformers import (
     AutoModelForSequenceClassification,
 )
 
+from globals import SEED
 from models.base import _HFClassifier
 
 class Llama(_HFClassifier):
@@ -61,6 +62,7 @@ class Llama(_HFClassifier):
         verbalizer: dict[str, str] | None = None,  # head="lm": class -> answer word
         save_path: str | None = None,
         load_path: str | None = None,
+        seed: int = SEED,
         use_cuda: bool = False,
     ):
         self.model_type = model_type
@@ -80,6 +82,7 @@ class Llama(_HFClassifier):
         self.verbalizer = verbalizer
         self.save_path = save_path
         self.load_path = load_path
+        self.seed = seed
         self.use_cuda = use_cuda
 
     def fit(self, X, y):

@@ -6,6 +6,7 @@ import torch
 from safetensors.torch import load_file
 from torch import nn
 
+from globals import SEED
 from models.multitask import MultiTaskBert
 
 
@@ -75,6 +76,7 @@ class ConditionedBert(MultiTaskBert):
         use_cuda: bool = False,
         identity_loss: str = "bce",
         uncertainty_weighting: bool = False,
+        seed: int = SEED,
         log_vars_lr: float = 1e-2,
         class_aware_sampling: bool = False,
         conditioning: str = "concat",
@@ -96,6 +98,7 @@ class ConditionedBert(MultiTaskBert):
             identity_loss=identity_loss,
             uncertainty_weighting=uncertainty_weighting,
             log_vars_lr=log_vars_lr,
+            seed=seed,
             class_aware_sampling=class_aware_sampling,
         )
         self.conditioning = conditioning

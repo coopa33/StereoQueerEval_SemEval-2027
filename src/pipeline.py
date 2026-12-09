@@ -101,6 +101,12 @@ def parse_args() -> argparse.Namespace:
         help="Prompt template with a {text} placeholder, for estimators that take a prompt.",
     )
     p.add_argument("--use-cuda", action="store_true")
+    p.add_argument(
+        "--seed",
+        type=int,
+        default=SEED,
+        help="Training seed (weight init, data order). The train/test split always uses the global SEED.",
+    )
     p.add_argument("--save-path", default=None, help="Directory to save the model.")
     p.add_argument(
         "--load-path", default=None, help="Load a saved model instead of training."
@@ -174,6 +180,7 @@ def add_run_settings(spec: dict[str, Any], args: argparse.Namespace, subdir: str
     run = {
         "use_cuda": args.use_cuda or None,
         # rstrip: a file's final newline would otherwise follow the prompt's cue (e.g. "Answer:")
+        "seed": args.seed,
         "prompt": args.prompt_file.read_text().rstrip() if args.prompt_file else None,
         "save_path": args.save_path,
         "load_path": args.load_path,
@@ -182,7 +189,7 @@ def add_run_settings(spec: dict[str, Any], args: argparse.Namespace, subdir: str
         if value is None:
             continue
         if key not in accepted:
-            if key != "use_cuda":
+            if key not in ("use_cuda", "seed"):
                 print(f"[params] note: {spec.get('name', spec['type'])} has no {key}; ignored")
             continue
         if subdir is not None and key in ("save_path", "load_path"):
@@ -350,7 +357,7 @@ def main() -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     out_path = (
-        out_dir / f"{label}_{args.language}_{'+'.join(args.input)}_{args.target}_{stamp}.csv"
+        out_dir / f"{label}_{args.language}_{'+'.join(args.input)}_{args.target}_seed{args.seed}_{stamp}.csv"
     )
     out.to_csv(out_path, index=False)
     print(f"[save] predictions -> {out_path}")
@@ -360,6 +367,7 @@ def main() -> None:
     config["classes"] = [str(c) for c in names]  # order of the p_* columns
     config["scores"] = scores
     if task_c:
+    config["seed"] = args.seed
         # model.threshold (in estimator params) is now the tuned one; pass it with --set threshold=... to reuse
         config["threshold"] = {
             **threshold,

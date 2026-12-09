@@ -4,7 +4,7 @@ import numpy as np
 import torch
 from sklearn.base import BaseEstimator, ClassifierMixin
 
-from globals import TARGET_CLASSES
+from globals import SEED, TARGET_CLASSES
 from models.bert import Bert
 from models.multitask import _MultiTask
 
@@ -36,6 +36,7 @@ class BranchPipelineBert(ClassifierMixin, BaseEstimator):
         threshold: float = 0.5,
         save_path: str | None = None,
         load_path: str | None = None,
+        seed: int = SEED,
         use_cuda: bool = False,
     ):
         self.model_type = model_type
@@ -49,6 +50,7 @@ class BranchPipelineBert(ClassifierMixin, BaseEstimator):
         self.threshold = threshold
         self.save_path = save_path
         self.load_path = load_path
+        self.seed = seed
         self.use_cuda = use_cuda
 
     def _bert(self, sub: str) -> Bert:

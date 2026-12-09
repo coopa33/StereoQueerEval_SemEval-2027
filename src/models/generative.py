@@ -4,7 +4,7 @@ from datasets import Dataset
 from sklearn.utils.validation import check_is_fitted
 from transformers import DataCollatorForSeq2Seq
 
-from globals import IDENTITY_CLASSES, TARGET_CLASSES
+from globals import IDENTITY_CLASSES, SEED, TARGET_CLASSES
 from models.base import _HFClassifier
 from models.llama import Llama
 from models.multitask import _MultiTask
@@ -54,6 +54,7 @@ class GenerativeLlama(Llama):
         max_new_tokens: int = 24,  # the identities line: at most 9 codes and commas
         save_path: str | None = None,
         load_path: str | None = None,
+        seed: int = SEED,
         use_cuda: bool = False,
     ):
         self.model_type = model_type
@@ -72,6 +73,7 @@ class GenerativeLlama(Llama):
         self.max_new_tokens = max_new_tokens
         self.save_path = save_path
         self.load_path = load_path
+        self.seed = seed
         self.use_cuda = use_cuda
 
     def fit(self, X, y):
