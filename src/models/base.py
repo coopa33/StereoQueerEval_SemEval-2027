@@ -15,13 +15,24 @@ from transformers import (
     AutoTokenizer,
     BatchEncoding,
     DataCollatorWithPadding,
+    PrinterCallback,
+    ProgressCallback,
     Trainer,
     TrainingArguments,
     set_seed,
 )
+from transformers import logging as hf_logging
 
 from globals import SEED
 from paths import P_OUT
+
+class _OneLineProgress(ProgressCallback):
+    """Progress bar that shows the latest loss on the bar instead of printing a line per log."""
+
+    def on_log(self, args, state, control, logs=None, **kwargs):
+        if self.training_bar is not None and "loss" in logs:
+            self.training_bar.set_postfix(loss=f"{logs['loss']:.4f}")
+
 
 
 class _HFClassifier(ClassifierMixin, BaseEstimator):
@@ -218,8 +229,11 @@ class _HFClassifier(ClassifierMixin, BaseEstimator):
         if loss_func is not None:
             # A custom loss is assumed to be scaled for gradient accumulation already; ours is a per-batch mean
             trainer.loss_is_scaled_for_ga = False
-
-    
+        if hf_logging.get_verbosity() >= hf_logging.ERROR:
+            # Quiet runs (TRANSFORMERS_VERBOSITY=error): one progress line with the loss, no log lines
+            trainer.remove_callback(PrinterCallback)
+            trainer.remove_callback(ProgressCallback)
+            trainer.add_callback(_OneLineProgress)
 
         # Set before train(), so the Trainer builds only its learning-rate schedule around it
         trainer.optimizer = self._optimizer(trainer, model)
