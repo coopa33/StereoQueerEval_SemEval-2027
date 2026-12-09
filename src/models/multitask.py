@@ -20,7 +20,8 @@ class StackPropHead(nn.Module):
     the model's Linear(d, k + n) classification head with the same input and output.
 
     The target-type softmax p (k) is concatenated to the hidden state h (d) and fed to
-    the identity head: identity = W [h; p]. p is not detached, so the identity loss also
+    the identity head: identity = W [h; p], computed as W_h h + W_p p with W_p zero-initialised
+    (the head starts as the plain multi-task head). p is not detached, so the identity loss also
     trains the target head. Works on the last dimension only, so it also fits Llama's
     score head (applied to every token before pooling).
     """
@@ -29,12 +30,14 @@ class StackPropHead(nn.Module):
         super().__init__()
         d, out = head.in_features, head.out_features
         self.target = nn.Linear(d, k)
-        self.identity = nn.Linear(d + k, out - k)
+        self.identity = nn.Linear(d, out - k)
+        self.g = nn.Linear(k, out - k, bias=False)
+        nn.init.zeros_(self.g.weight)
         self.to(head.weight.device, head.weight.dtype)
 
     def forward(self, h):
         t = self.target(h)
-        return torch.cat([t, self.identity(torch.cat([h, t.softmax(-1)], dim=-1))], dim=-1)
+        return torch.cat([t, self.identity(h) + self.g(t.softmax(-1))], dim=-1)
 
 
 class _MultiTask(_HFClassifier):
@@ -101,26 +104,9 @@ class _MultiTask(_HFClassifier):
             self.log_vars_ = model.log_vars
         return model
 
-    def _own_lr(self, model) -> list[tuple[torch.nn.Parameter, float]]:
-        """Parameters trained at their own learning rate (and without weight decay)."""
-        return [(model.log_vars, self.log_vars_lr)] if self.uncertainty_weighting else []
-
-    def _optimizer(self, trainer, model):
-        own = self._own_lr(model)
-        if not own:
-            return None
-        # As the Trainer's default AdamW (decay / no-decay groups), plus the own-rate parameters
-        decay = set(trainer.get_decay_parameter_names(model))
-        skip = {id(p) for p, _ in own}
-        params = [(n, p) for n, p in model.named_parameters() if p.requires_grad and id(p) not in skip]
-        return torch.optim.AdamW(
-            [
-                {"params": [p for n, p in params if n in decay], "weight_decay": self.weight_decay},
-                {"params": [p for n, p in params if n not in decay], "weight_decay": 0.0},
-            ]
-            + [{"params": [p], "lr": lr, "weight_decay": 0.0} for p, lr in own],
-            lr=self.learning_rate,
-        )
+    def _own_lr(self, model):
+        own = super()._own_lr(model)
+        return own + [(model.log_vars, self.log_vars_lr)] if self.uncertainty_weighting else own
 
     def _identity_loss_fn(self, logits, labels):
         if self.identity_loss == "db":
@@ -177,6 +163,7 @@ class MultiTaskBert(_MultiTask, Bert):
         self,
         model_type: str = "bert-base-cased",
         learning_rate: float = 2e-5,
+        head_lr: float = 1e-3,
         training_epochs: int = 8,
         max_seq_length: int = 256,
         train_batch_size: int = 16,
@@ -197,6 +184,7 @@ class MultiTaskBert(_MultiTask, Bert):
         super().__init__(
             model_type=model_type,
             learning_rate=learning_rate,
+            head_lr=head_lr,
             training_epochs=training_epochs,
             max_seq_length=max_seq_length,
             train_batch_size=train_batch_size,

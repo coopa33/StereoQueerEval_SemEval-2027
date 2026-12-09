@@ -92,9 +92,28 @@ class _HFClassifier(ClassifierMixin, BaseEstimator):
         """Custom `Trainer` loss, or None for the model's own loss."""
         return None
 
+    def _own_lr(self, model) -> list[tuple[torch.nn.Parameter, float]]:
+        """Parameters trained at their own learning rate (and without weight decay)."""
+        return []
+
     def _optimizer(self, trainer, model) -> torch.optim.Optimizer | None:
-        """Custom optimizer (the Trainer's schedule still applies), or None for the Trainer's default."""
-        return None
+        """The Trainer's default AdamW (decay / no-decay groups), plus the `_own_lr` parameters
+        at their own rate; None (the Trainer's default) if there are none. The Trainer's
+        learning-rate schedule scales every group."""
+        own = self._own_lr(model)
+        if not own:
+            return None
+        decay = set(trainer.get_decay_parameter_names(model))
+        skip = {id(p) for p, _ in own}
+        params = [(n, p) for n, p in model.named_parameters() if p.requires_grad and id(p) not in skip]
+        return torch.optim.AdamW(
+            [
+                {"params": [p for n, p in params if n in decay], "weight_decay": self.weight_decay},
+                {"params": [p for n, p in params if n not in decay], "weight_decay": 0.0},
+            ]
+            + [{"params": [p], "lr": lr, "weight_decay": 0.0} for p, lr in own],
+            lr=self.learning_rate,
+        )
 
     def _proba(self, logits):
         """Probabilities from logits: per-label sigmoid if multi-label, else softmax."""

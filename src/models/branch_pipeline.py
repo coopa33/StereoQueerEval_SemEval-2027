@@ -27,6 +27,7 @@ class BranchPipelineBert(ClassifierMixin, BaseEstimator):
         self,
         model_type: str = "bert-base-cased",
         learning_rate: float = 2e-5,
+        head_lr: float = 1e-3,
         training_epochs: int = 8,
         max_seq_length: int = 256,
         train_batch_size: int = 16,
@@ -41,6 +42,7 @@ class BranchPipelineBert(ClassifierMixin, BaseEstimator):
     ):
         self.model_type = model_type
         self.learning_rate = learning_rate
+        self.head_lr = head_lr
         self.training_epochs = training_epochs
         self.max_seq_length = max_seq_length
         self.train_batch_size = train_batch_size

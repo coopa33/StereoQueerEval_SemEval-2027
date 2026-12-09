@@ -41,6 +41,7 @@ class BranchHeadsBert(MultiTaskBert):
         self,
         model_type: str = "bert-base-cased",
         learning_rate: float = 2e-5,
+        head_lr: float = 1e-3,
         training_epochs: int = 8,
         max_seq_length: int = 256,
         train_batch_size: int = 16,
@@ -61,6 +62,7 @@ class BranchHeadsBert(MultiTaskBert):
         super().__init__(
             model_type=model_type,
             learning_rate=learning_rate,
+            head_lr=head_lr,
             training_epochs=training_epochs,
             max_seq_length=max_seq_length,
             train_batch_size=train_batch_size,

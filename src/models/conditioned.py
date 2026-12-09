@@ -14,9 +14,10 @@ class ConditionedHead(nn.Module):
     """Target-type head plus one identity head conditioned on a target-type vector c (k),
     replacing the model's Linear(d, k + n) classification head.
 
-    "concat": identity = W [h; c]. "film": h' = gamma(c) * h + beta(c), identity = W h',
+    "concat": identity = W [h; c] = W_h h + W_c c, W_c zero-initialised.
+    "film": h' = gamma(c) * h + beta(c), identity = W h',
     with gamma = 1 + Linear(c) and beta = Linear(c) zero-initialised (identity transform),
-    trained at its own learning rate (`ConditionedBert.film_lr`).
+    Both start as the plain multi-task head; the whole head learns at `head_lr`.
     Labels do not reach the model's forward, so the identity logits come for every c at once:
     [t (k) | i(onehot 0) (n) | ... | i(onehot k-1) (n) | i(P(g)) (n)]; the loss and
     predict_proba pick one. P(g) is not detached, so the identity loss also trains the target head.
@@ -31,9 +32,10 @@ class ConditionedHead(nn.Module):
             self.film = nn.Linear(k, 2 * d)
             nn.init.zeros_(self.film.weight)
             nn.init.zeros_(self.film.bias)
-            self.identity = nn.Linear(d, n)
         else:
-            self.identity = nn.Linear(d + k, n)
+            self.g = nn.Linear(k, n, bias=False)
+            nn.init.zeros_(self.g.weight)
+        self.identity = nn.Linear(d, n)
         self.to(head.weight.device, head.weight.dtype)
 
     def condition(self, h, c):
@@ -41,7 +43,7 @@ class ConditionedHead(nn.Module):
         if self.conditioning == "film":
             gamma, beta = self.film(c).chunk(2, dim=-1)
             return self.identity((1 + gamma) * h + beta)
-        return self.identity(torch.cat([h, c], dim=-1))
+        return self.identity(h) + self.g(c)
 
     def forward(self, h):
         t = self.target(h)
@@ -57,8 +59,6 @@ class ConditionedBert(MultiTaskBert):
     (counted as micro-batches // gradient_accumulation_steps, out of the Trainer's
     max_steps) in which the identity head gets the gold one-hot g; afterwards, and at
     inference, it gets the predicted P(g), so it sees noisy g before test time.
-    film_lr: learning rate of the zero-initialised FiLM layer (no weight decay). At the encoder's
-    rate (2e-5) gamma and beta move by at most ~0.01 in a run, so FiLM would stay the identity.
     """
 
     _output_name = "cond_bert"
@@ -67,6 +67,7 @@ class ConditionedBert(MultiTaskBert):
         self,
         model_type: str = "bert-base-cased",
         learning_rate: float = 2e-5,
+        head_lr: float = 1e-3,
         training_epochs: int = 8,
         max_seq_length: int = 256,
         train_batch_size: int = 16,
@@ -84,11 +85,11 @@ class ConditionedBert(MultiTaskBert):
         class_aware_sampling: bool = False,
         conditioning: str = "concat",
         teacher_forcing: float = 0.5,
-        film_lr: float = 1e-3,
     ):
         super().__init__(
             model_type=model_type,
             learning_rate=learning_rate,
+            head_lr=head_lr,
             training_epochs=training_epochs,
             max_seq_length=max_seq_length,
             train_batch_size=train_batch_size,
@@ -107,18 +108,11 @@ class ConditionedBert(MultiTaskBert):
         )
         self.conditioning = conditioning
         self.teacher_forcing = teacher_forcing
-        self.film_lr = film_lr
 
     def _load_base_model(self, name, tokenizer):
         model = super()._load_base_model(name, tokenizer)
         model.classifier = ConditionedHead(model.classifier, self.n_target_type, self.conditioning)
         return model
-
-    def _own_lr(self, model):
-        own = super()._own_lr(model)
-        if self.conditioning == "film":
-            own += [(p, self.film_lr) for p in model.classifier.film.parameters()]
-        return own
 
     def _load_trained_model(self, tokenizer):
         model = super()._load_trained_model(tokenizer)
