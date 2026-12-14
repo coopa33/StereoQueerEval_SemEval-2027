@@ -57,6 +57,7 @@ class _HFClassifier(ClassifierMixin, BaseEstimator):
     eval_batch_size: int
     threshold: float
     prompt: str | None = None  # only Llama exposes it; Bert keeps None
+    examples_: str = ""  # few-shot examples for the prompt's {examples}; set by Llama.fit
     save_path: str | None
     load_path: str | None
     seed: int
@@ -177,7 +178,7 @@ class _HFClassifier(ClassifierMixin, BaseEstimator):
         ds = Dataset.from_dict(data)
         # Use locals, not `self`: `map` pickles the function to fingerprint it,
         # and through `self` that would copy the whole model (self.model_) to RAM
-        tokenizer, max_len, prompt = self.tokenizer_, self.max_seq_length, self.prompt
+        tokenizer, max_len, prompt, examples = self.tokenizer_, self.max_seq_length, self.prompt, self.examples_
 
         def encode(b):
             if prompt is None:
@@ -186,7 +187,7 @@ class _HFClassifier(ClassifierMixin, BaseEstimator):
             # max_len then counts the text only, the prompt's tokens come on top
             ids = tokenizer(b["text"], add_special_tokens=False, truncation=True, max_length=max_len)["input_ids"]
             texts = tokenizer.batch_decode(ids, clean_up_tokenization_spaces=False)
-            return tokenizer([prompt.format(text=t) for t in texts])
+            return tokenizer([prompt.format(text=t, examples=examples) for t in texts])
 
         return ds.map(encode, batched=True, remove_columns=["text"])
 

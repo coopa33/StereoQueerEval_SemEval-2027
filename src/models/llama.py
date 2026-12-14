@@ -36,6 +36,10 @@ class Llama(_HFClassifier):
     
     Inputs are left-padded so the last position is always a real token.
 
+    Few-shot: with `n_shots` > 0, fit draws that many training rows per class (with `seed`),
+    shuffles them and fills them into the prompt's `{examples}` placeholder as
+    "Comment: <text>\nAnswer: <word>" blocks, in front of every comment it scores.
+
     `prompt`, `head` and `verbalizer` are not saved with the adapter: pass the
     same values with `load_path` as for training (a wrong `head` raises an error).
     """
@@ -60,6 +64,7 @@ class Llama(_HFClassifier):
         prompt: str | None = None,
         head: str = "cls",  # "cls" (score head) or "lm" (yes/no next-token logits)
         verbalizer: dict[str, str] | None = None,  # head="lm": class -> answer word
+        n_shots: int = 0,  # few-shot examples per class, drawn from the training rows
         save_path: str | None = None,
         load_path: str | None = None,
         seed: int = SEED,
@@ -80,6 +85,7 @@ class Llama(_HFClassifier):
         self.prompt = prompt
         self.head = head
         self.verbalizer = verbalizer
+        self.n_shots = n_shots
         self.save_path = save_path
         self.load_path = load_path
         self.seed = seed
@@ -88,6 +94,13 @@ class Llama(_HFClassifier):
     def fit(self, X, y):
         if self.head == "lm" and np.ndim(y) == 2:
             raise ValueError('head="lm" does not support multi-label y; use head="cls".')
+        X, y = np.asarray(X), np.asarray(y)
+        rng = np.random.default_rng(self.seed)
+        idx = rng.permutation(np.concatenate(
+            [rng.choice(np.flatnonzero(y == c), self.n_shots, replace=False) for c in unique_labels(y)]
+        ))
+        words = self.verbalizer or {c: c for c in unique_labels(y)}
+        self.examples_ = "".join(f"Comment: {X[i]}\nAnswer: {words[y[i]]}\n\n" for i in idx)
         return super().fit(X, y)
 
     def _auto_model(self):

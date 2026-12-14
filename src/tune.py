@@ -35,7 +35,7 @@ import torch
 from sklearn.metrics import f1_score
 
 from globals import INPUTS, SEED, TASKS
-from load_data import DataSelector, split_data, subsample
+from load_data import DataSelector, split_indices, subsample
 from estimators import ESTIMATORS
 from paths import P_OUT, RAW_DATA_DICT
 from pipeline import parse_set, run_label, to_task_c_labels, tune_threshold
@@ -262,16 +262,19 @@ def main() -> None:
     args = parse_args()
 
     # 1. Data: same test split as pipeline.py, then train/dev from the rest
-    X, y = DataSelector().select(
-        language=args.language, input_col=args.input, target_col=args.target
+    X, y, groups = DataSelector().select(
+        language=args.language, input_col=args.input, target_col=args.target, return_groups=True
     )
 
-    X, y = subsample(X, y, args.sample, SEED)
+    X, y, groups = subsample(X, y, args.sample, SEED, groups)
 
     task_c = args.target == "target"
     #TODO: Remove test set split, as test set will be provided seperately
-    X_rest, _, y_rest, _ = split_data(X, y, args.test_size, SEED, multi_label=task_c)
-    X_train, X_dev, y_train, y_dev = split_data(X_rest, y_rest, args.dev_size, SEED, multi_label=task_c)
+    # Both splits by context group: no video title or description is on both sides
+    rest, _ = split_indices(y, args.test_size, SEED, groups)
+    X_rest, y_rest = X[rest], y[rest]
+    train, dev = split_indices(y_rest, args.dev_size, SEED, groups[rest])
+    X_train, X_dev, y_train, y_dev = X_rest[train], X_rest[dev], y_rest[train], y_rest[dev]
     print(
         f"[data] {args.language} | input={args.input} | target={args.target} | "
         f"train={len(X_train)} dev={len(X_dev)} (test={len(X) - len(X_rest)} held out)"

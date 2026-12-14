@@ -37,7 +37,7 @@ import torch
 from sklearn.metrics import classification_report, f1_score
 
 from estimators import ESTIMATORS, build_ensemble, build_estimator, load_tuned
-from globals import IDENTITY_CLASSES, INPUTS, SEED, TARGET_CLASSES, TASKS
+from globals import CONTEXTS, IDENTITY_CLASSES, INPUTS, SEED, TARGET_CLASSES, TASKS
 from load_data import DataSelector, split_data, subsample
 from metrics import score, score_task_c
 from paths import P_OUT, P_RAW, RAW_DATA_DICT
@@ -55,6 +55,12 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--language", choices=list(RAW_DATA_DICT), default="EN")
     p.add_argument("--input", nargs="+", choices=INPUTS, default=["yt_comment"])
     p.add_argument("--target", choices=TASKS, default="stereotype")
+    p.add_argument(
+        "--context",
+        choices=CONTEXTS,
+        default=None,
+        help="Context column passed next to the input (ctx_bert): X becomes [text, context] pairs.",
+    )
     p.add_argument("--test-size", type=float, default=0.2)
     p.add_argument(
         "--sample", type=int, default=None, help="Use only N rows (quick debugging)."
@@ -115,7 +121,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument(
         "--zero-shot",
         action="store_true",
-        help="No training: score the pretrained model (llama with head=lm and a prompt) on all rows.",
+        help="No training: score the pretrained model (llama with head=lm and a prompt) on the validation split.",
     )
     p.add_argument("--use-cuda", action="store_true")
     p.add_argument("--save-path", default=None, help="Directory to save the model.")
@@ -215,6 +221,8 @@ def run_label(name: str, params: dict[str, Any]) -> str:
         label += f"-{params['identity_loss']}" + ("-uw" if params["uncertainty_weighting"] else "")
         label += "-cas" if params["class_aware_sampling"] else ""
     label += "-sp" if params.get("stack_prop") else ""
+    label += f"-{params['n_shots']}shot" if params.get("n_shots") else ""
+    label += f"-{params['context_mode']}" if "context_mode" in params else ""
     label += f"-{params['routing']}" if "routing" in params else ""
     if "conditioning" in params:
         label += f"-{params['conditioning']}-tf{params['teacher_forcing']}"
@@ -282,6 +290,7 @@ def run_config(args: argparse.Namespace, model: Any, label: str, n_train: int, n
             "language": args.language,
             "input": args.input,
             "target": args.target,
+            "context": args.context,
             "test_size": args.test_size,
             "sample": args.sample,
             "seed": SEED,
@@ -312,15 +321,13 @@ def main() -> None:
     args = parse_args()
 
     # 1. Select data
-    X, y = DataSelector().select(
-        language=args.language, input_col=args.input, target_col=args.target
+    X, y, groups = DataSelector().select(
+        language=args.language, input_col=args.input, target_col=args.target, context_col=args.context, return_groups=True
     )
-    X, y = subsample(X, y, args.sample, SEED)
+    X, y, groups = subsample(X, y, args.sample, SEED, groups)
     task_c = args.target == "target"
-    if args.zero_shot:
-        X_train, X_test, y_train, y_test = X, X, y, y  # fit() only reads the classes
-    else:
-        X_train, X_test, y_train, y_test = split_data(X, y, args.test_size, SEED, multi_label=task_c)
+    # By context group: no video title or description is in both train and test
+    X_train, X_test, y_train, y_test = split_data(X, y, args.test_size, SEED, groups)
     if args.bootstrap:
         idx = np.random.default_rng(args.seed).integers(0, len(X_train), len(X_train))
         X_train, y_train = X_train[idx], y_train[idx]
@@ -334,6 +341,8 @@ def main() -> None:
     if args.zero_shot:
         model.set_params(load_path=model.model_type)  # the pretrained model, no adapter
         label += "-zeroshot"
+    if args.context:
+        label += f"-{args.context}"
     print(f"[model] {label} | {model}")
     model.fit(X_train, y_train)
 
@@ -373,7 +382,9 @@ def main() -> None:
             print(f"[eval] {metric} = {value:.4f}")
 
     # 4. Save predictions
-    out = pd.DataFrame({"text": X_test, "gold": y_test, "pred": y_pred})
+    out = pd.DataFrame({"text": X_test[:, 0] if args.context else X_test, "gold": y_test, "pred": y_pred})
+    if args.context:
+        out.insert(1, "context", X_test[:, 1])
     if proba is not None:
         for i, c in enumerate(names):
             out[f"p_{c}"] = proba[:, i]

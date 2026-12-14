@@ -23,6 +23,7 @@ from models.branch_heads import BranchHeadsBert
 from models.branch_pipeline import BranchPipelineBert
 from models.chain import ChainBert
 from models.conditioned import ConditionedBert
+from models.context import ContextBert
 from models.generative import GenerativeLlama
 from models.multitask import MultiTaskBert, MultiTaskLlama
 
@@ -32,6 +33,7 @@ from models.multitask import MultiTaskBert, MultiTaskLlama
 ESTIMATORS: dict[str, Callable[[], BaseEstimator]] = {
     "bert": Bert,
     "llama": Llama,
+    "qwen": lambda: Llama(model_type="unsloth/Qwen2.5-7B-Instruct-bnb-4bit"),
     # Subtask C (--target target): target type + identity on one shared encoder
     "mt_bert": MultiTaskBert,
     "mt_llama": MultiTaskLlama,
@@ -42,6 +44,8 @@ ESTIMATORS: dict[str, Callable[[], BaseEstimator]] = {
     "cond_bert": ConditionedBert,
     # Classifier chain(s) over target type and identities as heads on one encoder (ECC if n_chains > 1)
     "chain_bert": ChainBert,
+    # Subtasks A and B: Bert with a context (--context), four injection methods (context_mode)
+    "ctx_bert": ContextBert,
     "gen_llama": GenerativeLlama,
     "tfidf_logreg": lambda: make_pipeline(
         TfidfVectorizer(), LogisticRegression(max_iter=1000)
