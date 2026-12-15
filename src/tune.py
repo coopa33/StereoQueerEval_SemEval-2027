@@ -71,12 +71,12 @@ def suggest_llama(trial: optuna.Trial) -> dict[str, Any]:
 
 def suggest_llama_lm(trial: optuna.Trial) -> dict[str, Any]:
     """LM head: the pretrained head already scores the answer words, so LoRA only adapts
-    it; lower learning rates and at most 2 epochs (each trial is a full 8B run)."""
+    it; lower learning rates. Epochs 1-3, Unsloth's recommended range (default 2)."""
     r = trial.suggest_categorical("r", [8, 16, 32])
     alpha_mult = trial.suggest_categorical("lora_alpha_mult", [1, 2])
     return {
         "learning_rate": trial.suggest_float("learning_rate", 3e-5, 3e-4, log=True),
-        "training_epochs": trial.suggest_int("training_epochs", 1, 2),
+        "training_epochs": trial.suggest_int("training_epochs", 1, 3),
         "gradient_accumulation_steps": trial.suggest_categorical(
             "gradient_accumulation_steps", [1, 2, 4]
         ),
@@ -90,8 +90,9 @@ def suggest_llama_lm(trial: optuna.Trial) -> dict[str, Any]:
 def suggest_bert(trial: optuna.Trial) -> dict[str, Any]:
     return {
         "learning_rate": trial.suggest_float("learning_rate", 1e-5, 5e-5, log=True),
-        # Around the class default of 8; subtasks A/B have only ~1.5-2k training rows per language
-        "training_epochs": trial.suggest_int("training_epochs", 2, 10),
+        # Mosbach et al. (2021) compare 3, 10 and 20 epochs; the class default is their 20.
+        # Subtasks A/B have only ~1.5-2k training rows per language
+        "training_epochs": trial.suggest_int("training_epochs", 3, 20),
         "train_batch_size": trial.suggest_categorical("train_batch_size", [16, 32]),
         "weight_decay": trial.suggest_float("weight_decay", 0.0, 0.1),
     }
@@ -102,7 +103,7 @@ def suggest_mt_bert(trial: optuna.Trial) -> dict[str, Any]:
     (positive identities still get low probabilities)."""
     return {
         "learning_rate": trial.suggest_float("learning_rate", 1e-5, 5e-5, log=True),
-        "training_epochs": trial.suggest_int("training_epochs", 8, 16),
+        "training_epochs": trial.suggest_int("training_epochs", 8, 20),
         "train_batch_size": trial.suggest_categorical("train_batch_size", [16, 32]),
         "weight_decay": trial.suggest_float("weight_decay", 0.0, 0.1),
     }

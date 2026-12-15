@@ -8,15 +8,18 @@ class Bert(_HFClassifier):
     and `load_path` loads it back as is. Works with any encoder checkpoint that
     `AutoModelForSequenceClassification` supports (BERT, RoBERTa, XLM-R, ...). Encoder and
     classification head learn at `learning_rate` (the standard recipe, Devlin et al., 2019).
+    Defaults: the small-dataset baseline of Mosbach et al. (2021): learning rate 2e-5, batch 16,
+    weight decay 0.01, 10% warmup, 20 epochs.
     """
 
     _output_name = "bert_cls"
+    _warmup = 0.1  # 10% of the steps, as BERT's fine-tuning code and Mosbach et al. (2021)
 
     def __init__(
         self,
         model_type: str = "bert-base-cased",
         learning_rate: float = 2e-5,
-        training_epochs: int = 8,
+        training_epochs: int = 20,
         max_seq_length: int = 256,
         train_batch_size: int = 16,
         gradient_accumulation_steps: int = 1,

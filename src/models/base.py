@@ -45,6 +45,7 @@ class _HFClassifier(ClassifierMixin, BaseEstimator):
     """
 
     _output_name = "hf_cls"
+    _warmup = 0.03  # fraction of steps with linear warmup (QLoRA's default; encoders: Bert._warmup)
 
     # Every subclass __init__ must set these (declared here for type checkers)
     model_type: str
@@ -226,7 +227,7 @@ class _HFClassifier(ClassifierMixin, BaseEstimator):
             num_train_epochs=self.training_epochs,
             learning_rate=self.learning_rate,
             weight_decay=self.weight_decay,
-            warmup_steps=0.03,  # < 1 is interpreted as a fraction of total steps
+            warmup_steps=self._warmup,  # < 1 is interpreted as a fraction of total steps
             lr_scheduler_type="linear",
             bf16=bf16,
             fp16=cuda and not bf16,

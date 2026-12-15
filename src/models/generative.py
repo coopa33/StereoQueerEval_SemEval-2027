@@ -44,7 +44,7 @@ class GenerativeLlama(Llama):
         self,
         model_type: str = "unsloth/Meta-Llama-3.1-8B-bnb-4bit",
         learning_rate: float = 2e-4,
-        training_epochs: int = 1,
+        training_epochs: int = 2,
         max_seq_length: int = 1024,
         train_batch_size: int = 8,
         gradient_accumulation_steps: int = 1,

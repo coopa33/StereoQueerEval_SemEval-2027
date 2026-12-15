@@ -13,8 +13,8 @@ Both classes are sklearn-style wrappers around `AutoModelForSequenceClassificati
 | Hyperparameter | Default | Notes |
 |---|---|---|
 | `model_type` | `unsloth/Meta-Llama-3.1-8B-bnb-4bit` | Llama 3.1 8B (base, not instruct), pre-quantized to 4-bit NF4. A pre-quantized checkpoint trains with QLoRA (needs CUDA); a normal one with plain LoRA |
-| `learning_rate` | `2e-4` | |
-| `training_epochs` | `1` | |
+| `learning_rate` | `2e-4` | QLoRA (Dettmers et al., 2023) for 7B/13B; Unsloth's recommended start |
+| `training_epochs` | `2` | middle of Unsloth's recommended 1–3 |
 | `max_seq_length` | `1024` | tokens; longer inputs are truncated (with a `prompt`: the text only) |
 | `train_batch_size` | `8` | per device |
 | `gradient_accumulation_steps` | `1` | effective batch size = 8 |
@@ -43,8 +43,8 @@ Fixed (not configurable):
 | Hyperparameter | Default | Notes |
 |---|---|---|
 | `model_type` | `bert-base-cased` | English-only checkpoint. For IT/NL, pass a multilingual one, e.g. `xlm-roberta-base` |
-| `learning_rate` | `2e-5` | |
-| `training_epochs` | `3` | |
+| `learning_rate` | `2e-5` | Mosbach et al. (2021), small-dataset baseline |
+| `training_epochs` | `20` | Mosbach et al. (2021): train longer on small datasets |
 | `max_seq_length` | `256` | |
 | `train_batch_size` | `16` | |
 | `gradient_accumulation_steps` | `1` | effective batch size = 16 |
@@ -61,7 +61,7 @@ All weights are trained (no LoRA). The saved model is the full model.
 |---|---|
 | Optimizer | `Trainer` default (AdamW) |
 | LR schedule | linear decay |
-| Warmup | 3% of total steps (`warmup_steps=0.03`) |
+| Warmup | linear, 10% of total steps for the encoders (`Bert._warmup`, as BERT's fine-tuning code and Mosbach et al., 2021), 3% for the decoders (`_HFClassifier._warmup`, QLoRA's default) |
 | Mixed precision | bf16 if the GPU supports it in hardware, otherwise fp16; fp32 on CPU |
 | Batching | `group_by_length` (texts of similar length are batched together), dynamic padding |
 | Tokenizer | right padding (`Llama` with `head="lm"`: left); `pad_token = eos_token` if the tokenizer has none |
@@ -120,7 +120,7 @@ Note: `target` (subtask C) is treated as a single-label problem here, with each 
 | Parameter | Range |
 |---|---|
 | `learning_rate` | 1e-5 to 5e-5 (log scale) |
-| `training_epochs` | 2 to 5 |
+| `training_epochs` | 3 to 20 |
 | `train_batch_size` | {16, 32} |
 | `weight_decay` | 0.0 to 0.1 |
 

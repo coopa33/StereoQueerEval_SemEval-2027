@@ -12,6 +12,7 @@ Example:
     python src/pipeline.py --model tfidf_logreg --set logisticregression__C=10
     python src/pipeline.py --use-cuda --prompt-file prompts/stereotype.txt --set head=lm
     python src/pipeline.py --model mt_bert --target target --use-cuda
+    python src/pipeline.py --model bert --use-cuda --dev-size 0.2   # threshold tuned on a dev split
 
     # Ensemble: --estimator NAME=TYPE[:PARAMS_FILE], --set NAME__PARAM=VALUE
     python src/pipeline.py --voting soft --use-cuda \
@@ -38,7 +39,7 @@ from sklearn.metrics import classification_report, f1_score
 
 from estimators import ESTIMATORS, build_ensemble, build_estimator, load_tuned
 from globals import CONTEXTS, IDENTITY_CLASSES, INPUTS, SEED, TARGET_CLASSES, TASKS
-from load_data import DataSelector, split_data, subsample
+from load_data import DataSelector, split_indices, subsample
 from metrics import score, score_task_c
 from paths import P_OUT, P_RAW, RAW_DATA_DICT
 from task_c_evaluation import calculate_task_c_metrics
@@ -62,6 +63,13 @@ def parse_args() -> argparse.Namespace:
         help="Context column passed next to the input (ctx_bert): X becomes [text, context] pairs.",
     )
     p.add_argument("--test-size", type=float, default=0.2)
+    p.add_argument(
+        "--dev-size",
+        type=float,
+        default=0.0,
+        help="Hold out this fraction of the training rows as dev (the split of tune.py) and tune the "
+        "decision threshold there (A: binary; C: identities). 0: no dev, the model's own threshold.",
+    )
     p.add_argument(
         "--sample", type=int, default=None, help="Use only N rows (quick debugging)."
     )
@@ -286,6 +294,7 @@ def run_config(args: argparse.Namespace, model: Any, label: str, n_train: int, n
             "target": args.target,
             "context": args.context,
             "test_size": args.test_size,
+            "dev_size": args.dev_size,
             "sample": args.sample,
             "seed": SEED,
             "n_train": n_train,
@@ -299,15 +308,18 @@ def run_config(args: argparse.Namespace, model: Any, label: str, n_train: int, n
     }
 
 
-# Subtask C: identity threshold searched by identity macro-F1 (the target-type half of the
-# official score does not depend on it): on dev by tune.py, on the training split for untrained models
 THRESHOLD_GRID = np.round(np.arange(0.05, 0.951, 0.01), 2)
 
 
 def tune_threshold(model: Any, proba: np.ndarray, y: np.ndarray) -> float:
-    """Identity threshold with the best identity macro-F1 on (proba, y); the lowest one on ties."""
-    k = len(TARGET_CLASSES)
-    f1 = [f1_score(y[:, k:], model.decide(proba, t)[:, k:], average="macro", zero_division=0) for t in THRESHOLD_GRID]
+    """Threshold with the best macro-F1 on (proba, y); the lowest one on ties. Subtask C: the identity
+    threshold, by identity macro-F1 (the target-type half of the official score does not depend on it).
+    Binary: the threshold on P(second class), by macro-F1."""
+    if y.ndim == 2:
+        k = len(TARGET_CLASSES)
+        f1 = [f1_score(y[:, k:], model.decide(proba, t)[:, k:], average="macro", zero_division=0) for t in THRESHOLD_GRID]
+    else:
+        f1 = [f1_score(y, model.classes_[(proba[:, 1] >= t).astype(int)], average="macro") for t in THRESHOLD_GRID]
     return float(THRESHOLD_GRID[int(np.argmax(f1))])
 
 
@@ -320,14 +332,19 @@ def main() -> None:
     )
     X, y, groups = subsample(X, y, args.sample, SEED, groups)
     task_c = args.target == "target"
-    # By context group: no video title or description is in both train and test
-    X_train, X_test, y_train, y_test = split_data(X, y, args.test_size, SEED, groups)
+    # By context group: no video title or description is in both train and test (nor in train and dev)
+    idx_train, idx_test = split_indices(y, args.test_size, SEED, groups)
+    if args.dev_size:  # the train/dev split of tune.py
+        tr, dev = split_indices(y[idx_train], args.dev_size, SEED, groups[idx_train])
+        X_dev, y_dev = X[idx_train[dev]], y[idx_train[dev]]
+        idx_train = idx_train[tr]
+    X_train, X_test, y_train, y_test = X[idx_train], X[idx_test], y[idx_train], y[idx_test]
     if args.bootstrap:
         idx = np.random.default_rng(args.seed).integers(0, len(X_train), len(X_train))
         X_train, y_train = X_train[idx], y_train[idx]
     print(
         f"[data] {args.language} | input={args.input} | target={args.target} | "
-        f"train={len(X_train)} test={len(X_test)}"
+        f"train={len(X_train)}{f' dev={len(X_dev)}' if args.dev_size else ''} test={len(X_test)}"
     )
 
     # 2. Train (or load) the model
@@ -339,8 +356,14 @@ def main() -> None:
         label += f"-{args.context}"
     print(f"[model] {label} | {model}")
     model.fit(X_train, y_train)
-    if task_c and args.zero_shot and args.model != "gen_llama":  # gen_llama: generated identities, no threshold
-        # Untrained, so the training split is unseen data: tune the identity threshold there, never on the test split
+    # Decision threshold: binary (A) and identities (C); never tuned on the test split.
+    # gen_llama generates its identities (no threshold); hard voting has no probabilities
+    has_threshold = hasattr(model, "threshold") and args.model != "gen_llama" and (task_c or len(model.classes_) == 2)
+    if has_threshold and args.dev_size:
+        model.set_params(threshold=tune_threshold(model, model.predict_proba(X_dev), y_dev))
+        print(f"[eval] threshold {model.threshold} (tuned on dev)")
+    elif has_threshold and task_c and args.zero_shot:
+        # Untrained, so the training split is unseen data: tune the identity threshold there
         model.set_params(threshold=tune_threshold(model, model.predict_proba(X_train), y_train))
         print(f"[eval] identity threshold {model.threshold} (tuned on the training split)")
 
