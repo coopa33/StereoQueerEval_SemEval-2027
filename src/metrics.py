@@ -66,10 +66,11 @@ def load_runs(pred_dir, language: str, target: str, labels: list[str] | None = N
 def ensemble_runs(pred_dir, language: str, label: str, members: int) -> pd.DataFrame:
     """Subtask C ensembles of independent runs, as `load_runs` rows: the runs of `label` with
     seeds e * members ... (e + 1) * members - 1 form ensemble e. Each averages its members' test
-    probabilities, tunes the identity threshold on them (as the pipeline does per run) and is
-    scored. Label: `<label>-ecc<members>`; "seed": the ensemble's number."""
+    probabilities and decides at the members' identity threshold (their run settings; never tuned on
+    the test split). Label: `<label>-ecc<members>`; "seed": the ensemble's number. Members with
+    n_chains=1 share the frequency link order (a bootstrap sample can only swap identities of
+    close frequency), so they differ by seed and sample, not by order as in Read et al.'s ECC."""
     from models.multitask import MultiTaskBert  # here: pipeline imports this module
-    from pipeline import tune_threshold
     from task_c_evaluation import parse_label
 
     runs = load_runs(pred_dir, language, "target", [label])
@@ -80,8 +81,9 @@ def ensemble_runs(pred_dir, language: str, label: str, members: int) -> pd.DataF
         proba = np.mean([p[names].to_numpy() for p in preds], axis=0)
         gold = [parse_label(g) for g in preds[0]["gold"]]
         y = np.array([[t == c for c in TARGET_CLASSES] + [c in ids for c in IDENTITY_CLASSES] for t, ids in gold], dtype=int)
+        threshold = json.loads(group["path"].iloc[0].read_text())["estimator"]["params"]["threshold"]
         model = MultiTaskBert()  # only for decide(): argmax target type, identities >= threshold, at least the top one
-        pred = model.decide(proba, tune_threshold(model, proba, y))
+        pred = model.decide(proba, threshold)
         rows.append({"label": f"{label}-ecc{members}", "seed": e, "members": len(group), **score_task_c(y, pred)})
     return pd.DataFrame(rows)
 

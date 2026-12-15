@@ -180,6 +180,7 @@ def check_params_file(spec: dict[str, Any], args: argparse.Namespace) -> None:
         ("language", args.language),
         ("input", args.input),
         ("target", args.target),
+        ("context", args.context),
     ]:
         if tuned.get(key) != ours:
             print(
@@ -217,15 +218,8 @@ def add_run_settings(spec: dict[str, Any], args: argparse.Namespace, subdir: str
 def run_label(name: str, params: dict[str, Any]) -> str:
     """Tell LM-head runs and multi-task variants apart in logs, file names and tuning studies."""
     label = f"{name}-lm" if params.get("head") == "lm" else name
-    if "identity_loss" in params:
-        label += f"-{params['identity_loss']}" + ("-uw" if params["uncertainty_weighting"] else "")
-        label += "-cas" if params["class_aware_sampling"] else ""
-    label += "-sp" if params.get("stack_prop") else ""
     label += f"-{params['n_shots']}shot" if params.get("n_shots") else ""
     label += f"-{params['context_mode']}" if "context_mode" in params else ""
-    label += f"-{params['routing']}" if "routing" in params else ""
-    if "conditioning" in params:
-        label += f"-{params['conditioning']}-tf{params['teacher_forcing']}"
     if "n_chains" in params:
         label += f"-{params['propagation']}-m{params['n_chains']}"
     return label
@@ -305,8 +299,8 @@ def run_config(args: argparse.Namespace, model: Any, label: str, n_train: int, n
     }
 
 
-# Subtask C: identity threshold searched on the held-out split, by identity macro-F1
-# (the target-type half of the official score does not depend on it)
+# Subtask C: identity threshold searched by identity macro-F1 (the target-type half of the
+# official score does not depend on it): on dev by tune.py, on the training split for untrained models
 THRESHOLD_GRID = np.round(np.arange(0.05, 0.951, 0.01), 2)
 
 
@@ -345,20 +339,14 @@ def main() -> None:
         label += f"-{args.context}"
     print(f"[model] {label} | {model}")
     model.fit(X_train, y_train)
+    if task_c and args.zero_shot and args.model != "gen_llama":  # gen_llama: generated identities, no threshold
+        # Untrained, so the training split is unseen data: tune the identity threshold there, never on the test split
+        model.set_params(threshold=tune_threshold(model, model.predict_proba(X_train), y_train))
+        print(f"[eval] identity threshold {model.threshold} (tuned on the training split)")
 
-    # 3. Predict (hard voting has no probabilities)
+    # 3. Predict (hard voting has no probabilities); trained models keep their threshold (default, --set or tune.py's)
     proba = model.predict_proba(X_test) if hasattr(model, "predict_proba") else None
-    if task_c:
-        # Tune the identity threshold on this split; keep the scores at the initial one for comparison
-        threshold = {"initial": model.threshold, "tuned": tune_threshold(model, proba, y_test)}
-        untuned = calculate_task_c_metrics(to_task_c_labels(y_test), to_task_c_labels(model.decide(proba)))
-        model.set_params(threshold=threshold["tuned"])
-        print(f"[eval] identity threshold {threshold['initial']} -> {threshold['tuned']} (best identity macro-F1)")
-        for metric, value in untuned.items():
-            print(f"[eval] at threshold {threshold['initial']}: {metric} = {value:.4f}")
-        y_pred = model.decide(proba)
-    else:
-        y_pred = model.predict(X_test)
+    y_pred = model.decide(proba) if task_c else model.predict(X_test)
     names = TARGET_CLASSES + IDENTITY_CLASSES if task_c else model.classes_
     report = dict(y_true=y_test, y_pred=y_pred, target_names=[str(c) for c in names], zero_division=0)
     print(classification_report(**report))
@@ -366,7 +354,7 @@ def main() -> None:
     if task_c:
         y_gold = None
         if "target" in inspect.signature(model.predict_proba).parameters:
-            # Identities conditioned on / routed by the gold target type: the upper bound. The gap
+            # Identities conditioned on the gold target type: the upper bound. The gap
             # to identity_macro_f1 (predicted target type) is what target-type errors cost
             y_gold = to_task_c_labels(model.decide(model.predict_proba(X_test, target=y_test[:, : len(TARGET_CLASSES)])))
         scores["metrics"] = score_task_c(y_test, y_pred)
@@ -403,18 +391,6 @@ def main() -> None:
     config["seed"] = args.seed
     config["classes"] = [str(c) for c in names]  # order of the p_* columns
     config["scores"] = scores
-    if task_c:
-        # model.threshold (in estimator params) is now the tuned one; pass it with --set threshold=... to reuse
-        config["threshold"] = {
-            **threshold,
-            "tuned_on": "this run's test split",
-            "metric": "identity_macro_f1",
-            "grid": [float(THRESHOLD_GRID[0]), float(THRESHOLD_GRID[-1]), 0.01],
-            "scores_at_initial": untuned,
-        }
-    # Learned task weights of the multi-task models: s = log(sigma^2) for (target type, identity)
-    log_vars = getattr(model, "log_vars_", None)
-    config["log_vars"] = None if log_vars is None else log_vars.detach().cpu().tolist()
     out_path.with_suffix(".json").write_text(json.dumps(config, indent=2, default=str))
     print(f"[save] config -> {out_path.with_suffix('.json')}")
 

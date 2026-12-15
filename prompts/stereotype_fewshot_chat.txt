@@ -1,0 +1,4 @@
+Decide whether a YouTube comment, posted under a news video about LGBTQIA+ topics, conveys a stereotype about LGBTQIA+ people, that is, a generalised belief about the traits, behaviour or roles of LGBTQIA+ people as a group.
+Reply with exactly one lowercase word, yes or no, and nothing else.
+
+{examples}Comment: {text}

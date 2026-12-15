@@ -7,6 +7,7 @@ Each estimator's settings are resolved in this order, later steps winning:
 """
 
 import json
+from functools import partial
 from pathlib import Path
 from typing import Any, Callable
 
@@ -19,13 +20,11 @@ from sklearn.pipeline import make_pipeline
 
 from models.bert import Bert
 from models.llama import Llama
-from models.branch_heads import BranchHeadsBert
-from models.branch_pipeline import BranchPipelineBert
 from models.chain import ChainBert
-from models.conditioned import ConditionedBert
-from models.context import ContextBert
+from models.context import ContextBert, ContextChainBert
 from models.generative import GenerativeLlama
-from models.multitask import MultiTaskBert, MultiTaskLlama
+from models.multitask import MultiTaskBert
+from models.relevance import RelevanceLlama
 
 # name -> factory returning an unfitted estimator with default settings.
 # X is raw text, so classic sklearn models get a TF-IDF step in front; their
@@ -33,19 +32,21 @@ from models.multitask import MultiTaskBert, MultiTaskLlama
 ESTIMATORS: dict[str, Callable[[], BaseEstimator]] = {
     "bert": Bert,
     "llama": Llama,
-    "qwen": lambda: Llama(model_type="unsloth/Qwen2.5-7B-Instruct-bnb-4bit"),
+    # Instruct model: prompted through its chat template (use prompts/*_chat.txt)
+    "qwen": partial(Llama, model_type="unsloth/Qwen2.5-7B-Instruct-bnb-4bit", chat=True),
     # Subtask C (--target target): target type + identity on one shared encoder
     "mt_bert": MultiTaskBert,
-    "mt_llama": MultiTaskLlama,
-    # Subtask C, target type -> identity: pipeline with one identity Bert per target type,
-    # one identity head per target type, one identity head conditioned on it, generative Llama
-    "branch_bert": BranchPipelineBert,
-    "bh_bert": BranchHeadsBert,
-    "cond_bert": ConditionedBert,
+    # Subtask C without training (--zero-shot): one yes/no question per label, LM head
+    # (Llama: prompts/target_relevance.txt; Qwen, chat template: prompts/target_relevance_chat.txt)
+    "br_llama": RelevanceLlama,
+    "br_qwen": partial(RelevanceLlama, model_type="unsloth/Qwen2.5-7B-Instruct-bnb-4bit", chat=True),
     # Classifier chain(s) over target type and identities as heads on one encoder (ECC if n_chains > 1)
     "chain_bert": ChainBert,
     # Subtasks A and B: Bert with a context (--context), four injection methods (context_mode)
     "ctx_bert": ContextBert,
+    # Subtask C: chain_bert with a context (--context), the same four methods
+    "ctx_chain_bert": ContextChainBert,
+    # Subtask C: generates the target type, then the identities
     "gen_llama": GenerativeLlama,
     "tfidf_logreg": lambda: make_pipeline(
         TfidfVectorizer(), LogisticRegression(max_iter=1000)

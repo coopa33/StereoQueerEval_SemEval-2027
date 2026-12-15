@@ -58,6 +58,7 @@ class _HFClassifier(ClassifierMixin, BaseEstimator):
     threshold: float
     prompt: str | None = None  # only Llama exposes it; Bert keeps None
     examples_: str = ""  # few-shot examples for the prompt's {examples}; set by Llama.fit
+    chat: bool = False  # wrap the filled prompt in the tokenizer's chat template (Llama's `chat`)
     save_path: str | None
     load_path: str | None
     seed: int
@@ -178,7 +179,7 @@ class _HFClassifier(ClassifierMixin, BaseEstimator):
         ds = Dataset.from_dict(data)
         # Use locals, not `self`: `map` pickles the function to fingerprint it,
         # and through `self` that would copy the whole model (self.model_) to RAM
-        tokenizer, max_len, prompt, examples = self.tokenizer_, self.max_seq_length, self.prompt, self.examples_
+        tokenizer, max_len, prompt, examples, chat = self.tokenizer_, self.max_seq_length, self.prompt, self.examples_, self.chat
 
         def encode(b):
             if prompt is None:
@@ -187,7 +188,12 @@ class _HFClassifier(ClassifierMixin, BaseEstimator):
             # max_len then counts the text only, the prompt's tokens come on top
             ids = tokenizer(b["text"], add_special_tokens=False, truncation=True, max_length=max_len)["input_ids"]
             texts = tokenizer.batch_decode(ids, clean_up_tokenization_spaces=False)
-            return tokenizer([prompt.format(text=t, examples=examples) for t in texts])
+            prompts = [prompt.format(text=t, examples=examples) for t in texts]
+            if chat:
+                # One user turn, then the assistant cue: the head reads the first token of the answer
+                prompts = [tokenizer.apply_chat_template([{"role": "user", "content": p}], tokenize=False, add_generation_prompt=True) for p in prompts]
+            # The chat template already holds the special tokens
+            return tokenizer(prompts, add_special_tokens=not chat)
 
         return ds.map(encode, batched=True, remove_columns=["text"])
 

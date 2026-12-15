@@ -40,7 +40,12 @@ class Llama(_HFClassifier):
     shuffles them and fills them into the prompt's `{examples}` placeholder as
     "Comment: <text>\nAnswer: <word>" blocks, in front of every comment it scores.
 
-    `prompt`, `head` and `verbalizer` are not saved with the adapter: pass the
+    Chat: with `chat=True` (instruct models, e.g. Qwen2.5 Instruct) the filled prompt is sent as
+    one user turn of the tokenizer's chat template, and the head reads the answer word as the
+    first token of the assistant's reply (without a leading space). The prompt then needs no
+    "Answer:" cue (see prompts/*_chat.txt).
+
+    `prompt`, `head`, `verbalizer` and `chat` are not saved with the adapter: pass the
     same values with `load_path` as for training (a wrong `head` raises an error).
     """
 
@@ -65,6 +70,7 @@ class Llama(_HFClassifier):
         head: str = "cls",  # "cls" (score head) or "lm" (yes/no next-token logits)
         verbalizer: dict[str, str] | None = None,  # head="lm": class -> answer word
         n_shots: int = 0,  # few-shot examples per class, drawn from the training rows
+        chat: bool = False,  # prompt as a user turn of the chat template (instruct models)
         save_path: str | None = None,
         load_path: str | None = None,
         seed: int = SEED,
@@ -86,6 +92,7 @@ class Llama(_HFClassifier):
         self.head = head
         self.verbalizer = verbalizer
         self.n_shots = n_shots
+        self.chat = chat
         self.save_path = save_path
         self.load_path = load_path
         self.seed = seed
@@ -125,9 +132,11 @@ class Llama(_HFClassifier):
         return batch
 
     def _label_token_ids(self) -> list[int]:
-        """First token of each class word, as it follows the prompt (with a leading space)."""
+        """First token of each class word, as it follows the prompt: after "Answer:" with a
+        leading space, at the start of the assistant's reply (chat) without."""
         words = self.verbalizer or {c: c for c in self.classes_}
-        ids = [self.tokenizer_.encode(f" {words[c]}", add_special_tokens=False)[0] for c in self.classes_]
+        space = "" if self.chat else " "
+        ids = [self.tokenizer_.encode(f"{space}{words[c]}", add_special_tokens=False)[0] for c in self.classes_]
         if len(set(ids)) < len(ids):
             # e.g. yes_implicit / yes_explicit, or the 0/1 labels a VotingClassifier passes on
             raise ValueError(f"Class words {[str(words[c]) for c in self.classes_]} share a first token; pass a verbalizer.")

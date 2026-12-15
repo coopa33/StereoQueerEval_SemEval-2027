@@ -12,13 +12,18 @@ Example:
     python src/tune.py --model llama --target stereotype --n-trials 15 --use-cuda
     python src/tune.py --model llama --target stereotype --n-trials 8 --use-cuda \
         --prompt-file prompts/stereotype.txt --set head=lm
-    python src/tune.py --model mt_bert --target target --n-trials 20 --use-cuda \
-        --set identity_loss=db --set stack_prop=True
+    python src/tune.py --model mt_bert --target target --n-trials 20 --use-cuda
 
-Subtask C (--target target, multi-task models): every trial tunes the identity
-threshold on dev and is scored with the official target-identity macro-F1. The study
-name follows pipeline.py's run label (e.g. mt_bert-db-uw-sp), so each loss / weighting
-/ stack-prop variant is a separate study.
+Context models with the settings of the model without context (no search, threshold only):
+    python src/tune.py --model ctx_bert --context yt_title --set context_mode=concat \
+        --set learning_rate=3e-05 ... --fixed --n-trials 1 --use-cuda
+A context method is a different model, so its probabilities are calibrated differently: the
+threshold tuned for the model without context does not carry over, and 0.5 would put the
+context methods at a disadvantage. --fixed trains once on train and tunes the threshold on dev.
+
+Subtask C (--target target): every trial tunes the identity threshold on dev and is
+scored with the official target-identity macro-F1. The study name follows pipeline.py's
+run label (e.g. chain_bert-hard-m1), so each chain variant is a separate study.
 """
 
 import argparse
@@ -34,14 +39,14 @@ import optuna
 import torch
 from sklearn.metrics import f1_score
 
-from globals import INPUTS, SEED, TASKS
+from globals import CONTEXTS, INPUTS, SEED, TASKS
 from load_data import DataSelector, split_indices, subsample
 from estimators import ESTIMATORS
 from paths import P_OUT, RAW_DATA_DICT
 from pipeline import parse_set, run_label, to_task_c_labels, tune_threshold
 from task_c_evaluation import calculate_task_c_metrics
 
-TUNABLE = ["llama", "bert", "mt_bert", "mt_llama", "branch_bert", "bh_bert", "cond_bert", "chain_bert", "gen_llama"]
+TUNABLE = ["llama", "qwen", "bert", "mt_bert", "chain_bert", "gen_llama", "ctx_bert", "ctx_chain_bert"]
 MODELS = {name: ESTIMATORS[name] for name in TUNABLE}
 
 
@@ -92,15 +97,20 @@ def suggest_bert(trial: optuna.Trial) -> dict[str, Any]:
     }
 
 def suggest_mt_bert(trial: optuna.Trial) -> dict[str, Any]:
-    """Same space for every identity loss / weighting / stack-prop variant. More epochs than
-    bert: in the section 6 Colab runs (3 epochs) the training loss was still falling, and the
-    tuned identity thresholds were very low (positive identities still get low probabilities)."""
+    """mt_bert (and chain_bert's base). More epochs than bert: in earlier Colab runs (3 epochs)
+    the training loss was still falling, and the tuned identity thresholds were very low
+    (positive identities still get low probabilities)."""
     return {
         "learning_rate": trial.suggest_float("learning_rate", 1e-5, 5e-5, log=True),
         "training_epochs": trial.suggest_int("training_epochs", 8, 16),
         "train_batch_size": trial.suggest_categorical("train_batch_size", [16, 32]),
         "weight_decay": trial.suggest_float("weight_decay", 0.0, 0.1),
     }
+
+def suggest_chain_bert(trial: optuna.Trial) -> dict[str, Any]:
+    """mt_bert's space plus the learning rate of the chain weights V (see ChainBert: at the
+    encoder's rate they could hardly move from 0). The link order is not tuned: by frequency."""
+    return {**suggest_mt_bert(trial), "head_lr": trial.suggest_float("head_lr", 1e-4, 3e-3, log=True)}
 
 
 class _KeyProbe:
@@ -116,14 +126,10 @@ def tuned_keys(space: str) -> set[str]:
 SEARCH_SPACES = {
     "llama": suggest_llama,
     "llama-lm": suggest_llama_lm,
+    "qwen-lm": suggest_llama_lm,  # same space as Llama
     "bert": suggest_bert,
     "mt_bert": suggest_mt_bert,
-    "mt_llama": suggest_llama,  # classification head, as llama
-    # The other subtask C Berts: same settings as mt_bert (branch_bert passes them to all three Berts)
-    "branch_bert": suggest_mt_bert,
-    "bh_bert": suggest_mt_bert,
-    "cond_bert": suggest_mt_bert,
-    "chain_bert": suggest_mt_bert,
+    "chain_bert": suggest_chain_bert,
     "gen_llama": suggest_llama_lm,  # generates the answer with the LM head
 }
 
@@ -148,6 +154,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--language", choices=list(RAW_DATA_DICT), default="EN")
     p.add_argument("--input", nargs="+", choices=INPUTS, default=["yt_comment"])
     p.add_argument("--target", choices=TASKS, default="stereotype")
+    p.add_argument("--context", choices=CONTEXTS, default=None, help="Context column next to the text (ctx_bert, ctx_chain_bert).")
     p.add_argument(
         "--test-size", type=float, default=0.3, help="Held out, never used here."
     )
@@ -187,6 +194,17 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--use-cuda", action="store_true")
 
     # Optuna
+    p.add_argument(
+        "--fixed",
+        action="store_true",
+        help="No search: one trial with the fixed settings (--set), to tune only the decision threshold on dev.",
+    )
+    p.add_argument(
+        "--space",
+        choices=list(SEARCH_SPACES),
+        default=None,
+        help="Search space and study-name prefix (a key of SEARCH_SPACES). Default: from the model.",
+    )
     p.add_argument("--n-trials", type=int, default=20)
     p.add_argument(
         "--timeout", type=int, default=None, help="Stop after this many seconds."
@@ -217,7 +235,7 @@ def fixed_params(args: argparse.Namespace) -> dict[str, Any]:
     }
     # Check for clash between tuned and fixed hyperparams
     fixed = {k: v for k, v in fixed.items() if v is not None} # remove entries not in cli args
-    tuned = tuned_keys(space_name(args.model, fixed))
+    tuned = set() if args.fixed else tuned_keys(args.space or space_name(args.model, fixed))
     if clash := set(fixed) & tuned:
         raise SystemExit(f"{sorted(clash)} are tuned for {args.model}, don't pass them on the CLI")
 
@@ -263,7 +281,7 @@ def main() -> None:
 
     # 1. Data: same test split as pipeline.py, then train/dev from the rest
     X, y, groups = DataSelector().select(
-        language=args.language, input_col=args.input, target_col=args.target, return_groups=True
+        language=args.language, input_col=args.input, target_col=args.target, context_col=args.context, return_groups=True
     )
 
     X, y, groups = subsample(X, y, args.sample, SEED, groups)
@@ -282,8 +300,9 @@ def main() -> None:
 
     # 2. Study (SQLite, so it can be resumed)
     fixed = fixed_params(args)
-    space = space_name(args.model, fixed)
-    name = f"{study_label(args.model, fixed)}_{args.language}_{'+'.join(args.input)}_{args.target}"
+    space = args.space or space_name(args.model, fixed)
+    prefix = (args.space or study_label(args.model, fixed)) + (f"-{args.context}" if args.context else "")
+    name = f"{prefix}_{args.language}_{'+'.join(args.input)}_{args.target}"
     out_dir = args.out_dir or P_OUT / "tuning" / name
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -292,6 +311,8 @@ def main() -> None:
         "language": args.language,
         "input": args.input,
         "target": args.target,
+        "context": args.context,
+        "fixed": args.fixed,
         "test_size": args.test_size,
         "dev_size": args.dev_size,
         "sample": args.sample,
@@ -322,7 +343,7 @@ def main() -> None:
     study.set_user_attr("setup", setup)
 
     model_cls = MODELS[args.model]
-    suggest = SEARCH_SPACES[space]
+    suggest = (lambda trial: {}) if args.fixed else SEARCH_SPACES[space]
     classes = np.unique(y_train)
     binary = len(classes) == 2
 

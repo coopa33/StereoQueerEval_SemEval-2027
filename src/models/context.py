@@ -11,6 +11,7 @@ from transformers.modeling_outputs import SequenceClassifierOutput
 
 from globals import SEED
 from models.bert import Bert
+from models.chain import ChainBert
 
 
 class ContextModel(nn.Module):
@@ -35,6 +36,21 @@ class ContextModel(nn.Module):
     @property
     def classifier(self):
         return self.model.classifier
+
+    def __setattr__(self, name, value):
+        # ChainBert replaces the head: on the wrapped model (nn.Module would register it here)
+        if name == "classifier":
+            self.model.classifier = value
+        else:
+            super().__setattr__(name, value)
+
+    @property
+    def device(self):
+        return self.model.device
+
+    @property
+    def dtype(self):
+        return self.model.dtype
 
     def forward(self, input_ids, attention_mask, token_type_ids=None, ctx_input_ids=None, ctx_attention_mask=None, ctx_vec=None, labels=None):
         m = self.model
@@ -70,9 +86,9 @@ class ContextBert(Bert):
     - "enhance" (LLM Enhance): an LLM's rewrite of comment + context into one text
       (`src/enhance_context.py`), read from `enhanced_file`, as the only input.
 
-    X has two columns, [comment, context] (pipeline `--context`). The new head and the
-    projection learn at `head_lr`. max_seq_length caps the comment and the context each,
-    except in "append", where it caps the pair (the longer one is truncated first).
+    X has two columns, [comment, context] (pipeline `--context`). max_seq_length caps the
+    comment and the context each, except in "append", where it caps the pair (the longer one
+    is truncated first).
     """
 
     _output_name = "ctx_bert"
@@ -81,7 +97,6 @@ class ContextBert(Bert):
         self,
         model_type: str = "bert-base-cased",
         learning_rate: float = 2e-5,
-        head_lr: float = 1e-3,
         training_epochs: int = 8,
         max_seq_length: int = 256,
         train_batch_size: int = 16,
@@ -100,7 +115,6 @@ class ContextBert(Bert):
         super().__init__(
             model_type=model_type,
             learning_rate=learning_rate,
-            head_lr=head_lr,
             training_epochs=training_epochs,
             max_seq_length=max_seq_length,
             train_batch_size=train_batch_size,
@@ -132,10 +146,6 @@ class ContextBert(Bert):
         model = self._load_base_model(self.model_type, tokenizer)
         model.load_state_dict(torch.load(f"{self.load_path}/context_model.pt"))
         return model
-
-    def _own_lr(self, model):
-        own = super()._own_lr(model)
-        return own + [(p, self.head_lr) for p in model.proj.parameters()] if self.context_mode == "embed" else own
 
     def _loss_func(self):
         if not self._two_inputs():
@@ -194,3 +204,63 @@ class ContextBert(Bert):
         else:
             batch["ctx_vec"] = torch.tensor([f["ctx_vec"] for f in features])
         return batch
+
+
+class ContextChainBert(ChainBert, ContextBert):
+    """`ChainBert` (subtask C) with `ContextBert`'s context injection: the chain heads replace
+    the classifier of the encoder that `context_mode` builds ("concat": they read the pooled
+    comment and context). Loss, prediction and `head_lr` (chain weights V only) as
+    `ChainBert`, inputs as `ContextBert`.
+    """
+
+    _output_name = "ctx_chain_bert"
+
+    def __init__(
+        self,
+        model_type: str = "bert-base-cased",
+        learning_rate: float = 2e-5,
+        head_lr: float = 1e-3,
+        training_epochs: int = 8,
+        max_seq_length: int = 256,
+        train_batch_size: int = 16,
+        gradient_accumulation_steps: int = 1,
+        weight_decay: float = 0.01,
+        eval_batch_size: int = 64,
+        threshold: float = 0.5,
+        save_path: str | None = None,
+        load_path: str | None = None,
+        seed: int = SEED,
+        use_cuda: bool = False,
+        n_chains: int = 1,
+        propagation: str = "hard",
+        context_mode: str = "append",  # "append" | "concat" | "embed" | "enhance"
+        context_encoder: str = "sentence-transformers/paraphrase-multilingual-mpnet-base-v2",  # "embed" only
+        enhanced_file: str | None = None,  # "enhance" only: TSV from src/enhance_context.py
+    ):
+        super().__init__(
+            model_type=model_type,
+            learning_rate=learning_rate,
+            head_lr=head_lr,
+            training_epochs=training_epochs,
+            max_seq_length=max_seq_length,
+            train_batch_size=train_batch_size,
+            gradient_accumulation_steps=gradient_accumulation_steps,
+            weight_decay=weight_decay,
+            eval_batch_size=eval_batch_size,
+            threshold=threshold,
+            save_path=save_path,
+            load_path=load_path,
+            seed=seed,
+            use_cuda=use_cuda,
+            n_chains=n_chains,
+            propagation=propagation,
+        )
+        self.context_mode = context_mode
+        self.context_encoder = context_encoder
+        self.enhanced_file = enhanced_file
+
+    def _load_trained_model(self, tokenizer):
+        # "concat" / "embed": the whole model, chain heads included, is in context_model.pt
+        if self._two_inputs():
+            return ContextBert._load_trained_model(self, tokenizer)
+        return super()._load_trained_model(tokenizer)

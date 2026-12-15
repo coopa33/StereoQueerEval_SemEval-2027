@@ -22,15 +22,16 @@ class ChainHead(nn.Module):
     all links at once) and `decode` (predicted labels, link by link) run the chains.
     """
 
-    def __init__(self, head: nn.Linear, k: int, n_chains: int, seed: int):
+    def __init__(self, head: nn.Linear, k: int, n_chains: int, seed: int, order: list[int] | None = None):
         super().__init__()
         d, kn = head.in_features, head.out_features
         self.k, self.m = k, n_chains
         self.W = nn.Linear(d, n_chains * kn)
         self.V = nn.Parameter(torch.zeros(n_chains, kn - k, kn))
-        # Random identity order per chain; a buffer, so it is saved with the model
+        # Identity order per chain (given, or random from the seed); a buffer, so it is saved with the model
         g = torch.Generator().manual_seed(seed)
-        self.register_buffer("orders", torch.stack([torch.randperm(kn - k, generator=g) for _ in range(n_chains)]))
+        orders = [torch.tensor(order) if order else torch.randperm(kn - k, generator=g) for _ in range(n_chains)]
+        self.register_buffer("orders", torch.stack(orders))
         self.to(head.weight.device, head.weight.dtype)
 
     def forward(self, h):
@@ -68,13 +69,26 @@ class ChainHead(nn.Module):
 
 class ChainBert(MultiTaskBert):
     """Shared encoder with classifier chains as heads (`ChainHead`); `n_chains` > 1 is an
-    ensemble of classifier chains (ECC) with random identity orders, probabilities averaged.
+    ensemble of classifier chains (ECC) with random identity orders (from the seed),
+    probabilities averaged.
 
     Training: all links of all chains in one pass, with the gold labels as chain inputs
     (as Read et al.); the loss of `MultiTaskBert`, averaged over the chains. Prediction:
     link by link on the predicted labels. propagation: "hard" passes the earlier links'
     decisions (argmax target type, identities at 0.5; the output threshold is tuned
-    separately), "soft" their probabilities. The chain heads learn at `head_lr`.
+    separately), "soft" their probabilities.
+
+    Link order (n_chains=1): the target type first, then the identities from the most to the
+    least frequent in the training labels (ties: in IDENTITY_CLASSES order). With hard
+    propagation a rare identity is almost never predicted at 0.5, so as an early link it
+    would pass on almost always 0: little information, and unlike the gold labels in training.
+
+    Learning rates: encoder and W at `learning_rate`, only the chain weights V at `head_lr`
+    (our choice; not from a published implementation). Each entry of V is one scalar on a
+    0/1 earlier label, starting at 0, so the most it can shift a logit is the most Adam can
+    move it: about the learning rate per step. At the encoder's rate (~2e-5, a few hundred
+    steps) that is ~0.01, and the chain would stay the plain multi-task head. W is not
+    limited so: each logit sums over all dimensions of h, as in any fine-tuned head.
     """
 
     _output_name = "chain_bert"
@@ -95,17 +109,12 @@ class ChainBert(MultiTaskBert):
         load_path: str | None = None,
         seed: int = SEED,
         use_cuda: bool = False,
-        identity_loss: str = "bce",
-        uncertainty_weighting: bool = False,
-        log_vars_lr: float = 1e-2,
-        class_aware_sampling: bool = False,
         n_chains: int = 1,
         propagation: str = "hard",
     ):
         super().__init__(
             model_type=model_type,
             learning_rate=learning_rate,
-            head_lr=head_lr,
             training_epochs=training_epochs,
             max_seq_length=max_seq_length,
             train_batch_size=train_batch_size,
@@ -117,22 +126,28 @@ class ChainBert(MultiTaskBert):
             load_path=load_path,
             seed=seed,
             use_cuda=use_cuda,
-            identity_loss=identity_loss,
-            uncertainty_weighting=uncertainty_weighting,
-            log_vars_lr=log_vars_lr,
-            class_aware_sampling=class_aware_sampling,
         )
+        self.head_lr = head_lr
         self.n_chains = n_chains
         self.propagation = propagation
 
+    def fit(self, X, y):
+        counts = np.asarray(y)[:, self.n_target_type :].sum(0)
+        self.order_ = np.argsort(-counts, kind="stable").tolist()  # most frequent identity first
+        return super().fit(X, y)
+
+    def _own_lr(self, model):
+        return super()._own_lr(model) + [(model.classifier.V, self.head_lr)]
+
     def _load_base_model(self, name, tokenizer):
         model = super()._load_base_model(name, tokenizer)
-        model.classifier = ChainHead(model.classifier, self.n_target_type, self.n_chains, self.seed)
+        order = self.order_ if self.n_chains == 1 else None
+        model.classifier = ChainHead(model.classifier, self.n_target_type, self.n_chains, self.seed, order)
         return model
 
     def _load_trained_model(self, tokenizer):
         model = super()._load_trained_model(tokenizer)
-        # As MultiTaskBert with stack_prop: from_pretrained drops the saved head weights
+        # from_pretrained builds a Linear head and drops the saved chain heads: load them
         model.load_state_dict(load_file(f"{self.load_path}/model.safetensors"), strict=False)
         return model
 

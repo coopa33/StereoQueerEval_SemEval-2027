@@ -26,6 +26,10 @@ class GenerativeLlama(Llama):
     identity columns are 1.0 for generated codes, 0.0 otherwise, so the identity threshold
     has no effect (threshold tuning is a no-op).
 
+    Few-shot: with `n_shots` > 0, fit draws that many training rows per target type (with
+    `seed`), shuffles them and fills them into the prompt's `{examples}` placeholder as
+    "Comment: <text>\\nAnswer:\\ntarget: <type>\\nidentities: <codes>" blocks.
+
     `prompt` (with `{text}`, ending with a cue like "Answer:") is not saved with the
     adapter: pass the same one with `load_path`.
     """
@@ -52,6 +56,7 @@ class GenerativeLlama(Llama):
         threshold: float = 0.5,
         prompt: str | None = None,
         max_new_tokens: int = 24,  # the identities line: at most 9 codes and commas
+        n_shots: int = 0,  # few-shot examples per target type, drawn from the training rows
         save_path: str | None = None,
         load_path: str | None = None,
         seed: int = SEED,
@@ -71,12 +76,24 @@ class GenerativeLlama(Llama):
         self.threshold = threshold
         self.prompt = prompt
         self.max_new_tokens = max_new_tokens
+        self.n_shots = n_shots
         self.save_path = save_path
         self.load_path = load_path
         self.seed = seed
         self.use_cuda = use_cuda
 
     def fit(self, X, y):
+        X, y, k = np.asarray(X), np.asarray(y), self.n_target_type
+        rng = np.random.default_rng(self.seed)
+        types = y[:, :k].argmax(1)
+        idx = rng.permutation(np.concatenate(
+            [rng.choice(np.flatnonzero(types == t), self.n_shots, replace=False) for t in range(k)]
+        ))
+        self.examples_ = "".join(
+            f"Comment: {X[i]}\nAnswer:\ntarget: {TARGET_CLASSES[types[i]]}\n"
+            f"identities: {', '.join(c for c, v in zip(IDENTITY_CLASSES, y[i, k:]) if v)}\n\n"
+            for i in idx
+        )
         return _HFClassifier.fit(self, X, y)  # skip Llama's multi-label check for head="lm"
 
     def _loss_func(self):
@@ -91,7 +108,7 @@ class GenerativeLlama(Llama):
         ids = tok([str(x) for x in X], add_special_tokens=False, truncation=True, max_length=self.max_seq_length)["input_ids"]
         texts = tok.batch_decode(ids, clean_up_tokenization_spaces=False)
         prompt = self.prompt or "{text}"
-        return tok([prompt.format(text=t) + "\ntarget:" for t in texts])["input_ids"]
+        return tok([prompt.format(text=t, examples=self.examples_) + "\ntarget:" for t in texts])["input_ids"]
 
     def _target_ids(self) -> list[list[int]]:
         """Tokens of " <target word>\\nidentities:" per target type; tokenized apart from the
