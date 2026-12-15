@@ -2,6 +2,7 @@
 # Download every model the comparisons use into the shared scratch cache that the jobs read
 # (scripts/snellius_run.sh). On the login node, from the repo root; run again if scratch was cleaned up.
 export HF_HOME=/scratch-shared/$USER/hf
+export HF_HUB_DISABLE_XET=1  # plain HTTP: Xet downloads fail with 404 for renamed repos (bert-base-cased -> google-bert/...)
 .venv/bin/python - <<'EOF'
 from huggingface_hub import snapshot_download
 
