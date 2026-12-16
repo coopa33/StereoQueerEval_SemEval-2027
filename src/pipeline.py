@@ -62,7 +62,10 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help="Context column passed next to the input (ctx_bert): X becomes [text, context] pairs.",
     )
-    p.add_argument("--test-size", type=float, default=0.2)
+    p.add_argument(
+        "--test-size", type=float, default=0.2,
+        help="Fraction held out for scoring; 1: every row is scored (evaluation-only sets such as FA, with --zero-shot).",
+    )
     p.add_argument(
         "--dev-size",
         type=float,
@@ -230,7 +233,7 @@ def run_label(name: str, params: dict[str, Any]) -> str:
     label += f"-{params['context_mode']}" if "context_mode" in params else ""
     if "n_chains" in params:
         label += f"-{params['propagation']}-m{params['n_chains']}"
-    return label
+    return label + ("-frozen" if params.get("freeze_encoder") else "")
 
 
 def to_task_c_labels(y) -> list[str]:
@@ -333,7 +336,10 @@ def main() -> None:
     X, y, groups = subsample(X, y, args.sample, SEED, groups)
     task_c = args.target == "target"
     # By context group: no video title or description is in both train and test (nor in train and dev)
-    idx_train, idx_test = split_indices(y, args.test_size, SEED, groups)
+    if args.test_size == 1:  # evaluation only: zero-shot fit sees the rows only for the class names
+        idx_train = idx_test = np.arange(len(y))
+    else:
+        idx_train, idx_test = split_indices(y, args.test_size, SEED, groups)
     if args.dev_size:  # the train/dev split of tune.py
         tr, dev = split_indices(y[idx_train], args.dev_size, SEED, groups[idx_train])
         X_dev, y_dev = X[idx_train[dev]], y[idx_train[dev]]
@@ -362,7 +368,7 @@ def main() -> None:
     if has_threshold and args.dev_size:
         model.set_params(threshold=tune_threshold(model, model.predict_proba(X_dev), y_dev))
         print(f"[eval] threshold {model.threshold} (tuned on dev)")
-    elif has_threshold and task_c and args.zero_shot:
+    elif has_threshold and task_c and args.zero_shot and args.test_size < 1:
         # Untrained, so the training split is unseen data: tune the identity threshold there
         model.set_params(threshold=tune_threshold(model, model.predict_proba(X_train), y_train))
         print(f"[eval] identity threshold {model.threshold} (tuned on the training split)")

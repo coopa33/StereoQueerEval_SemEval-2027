@@ -25,6 +25,7 @@ from models.context import ContextBert, ContextChainBert
 from models.generative import GenerativeLlama
 from models.multitask import MultiTaskBert
 from models.relevance import RelevanceLlama
+from models.twostep import TwoStepBert, TwoStepLlama
 
 # name -> factory returning an unfitted estimator with default settings.
 # X is raw text, so classic sklearn models get a TF-IDF step in front; their
@@ -48,6 +49,12 @@ ESTIMATORS: dict[str, Callable[[], BaseEstimator]] = {
     "ctx_chain_bert": ContextChainBert,
     # Subtask C: generates the target type, then the identities
     "gen_llama": GenerativeLlama,
+    # Subtask B in two binary steps: hateful or not, then explicit or implicit
+    "two_step_bert": TwoStepBert,
+    # The same without training (--zero-shot): two questions per comment, LM head
+    # (Llama: prompts/hate_speech_twostep.txt; Qwen, chat template: prompts/hate_speech_twostep_chat.txt)
+    "two_step_llama": TwoStepLlama,
+    "two_step_qwen": partial(TwoStepLlama, model_type="unsloth/Qwen2.5-7B-Instruct-bnb-4bit", chat=True),
     "tfidf_logreg": lambda: make_pipeline(
         TfidfVectorizer(), LogisticRegression(max_iter=1000)
     ),

@@ -54,6 +54,7 @@ class RelevanceLlama(Llama):
     """
 
     _output_name = "br_llama"
+    questions, words = QUESTIONS, WORDS  # one prompt per question; the answer words read from the LM head
     head = "lm"  # Llama's causal-LM paths: left padding, last-position logits
     verbalizer = None
     n_target_type = len(TARGET_CLASSES)
@@ -100,7 +101,7 @@ class RelevanceLlama(Llama):
     def _label_token_ids(self) -> list[int]:
         """First token of each answer word (`WORDS`), as it follows the prompt."""
         space = "" if self.chat else " "
-        return [self.tokenizer_.encode(f"{space}{w}", add_special_tokens=False)[0] for w in WORDS]
+        return [self.tokenizer_.encode(f"{space}{w}", add_special_tokens=False)[0] for w in self.words]
 
     def _to_ds(self, X, y=None) -> Dataset:
         """One prompt per comment and question, comment by comment; the comment (not the
@@ -109,7 +110,7 @@ class RelevanceLlama(Llama):
         ids = tok([str(x) for x in X], add_special_tokens=False, truncation=True, max_length=self.max_seq_length)["input_ids"]
         texts = tok.batch_decode(ids, clean_up_tokenization_spaces=False)
         prompt = self.prompt or "{question}\n\n{examples}Comment: {text}"
-        prompts = [prompt.format(text=t, question=q, examples=e) for t in texts for q, e in zip(QUESTIONS, self.question_examples_)]
+        prompts = [prompt.format(text=t, question=q, examples=e) for t in texts for q, e in zip(self.questions, self.question_examples_)]
         if self.chat:
             prompts = [tok.apply_chat_template([{"role": "user", "content": p}], tokenize=False, add_generation_prompt=True) for p in prompts]
         return Dataset.from_dict(dict(tok(prompts, add_special_tokens=not self.chat)))
@@ -119,7 +120,7 @@ class RelevanceLlama(Llama):
 
     def predict_proba(self, X):
         """(n, 2 + 9): [P(group), P(individual)] | P(yes) per identity."""
-        z = super().predict_proba(X).reshape(len(X), len(QUESTIONS), len(WORDS))
+        z = super().predict_proba(X).reshape(len(X), len(self.questions), len(self.words))
         target = softmax(z[:, 0, :2], axis=-1)
         identity = softmax(z[:, 1:, 2:], axis=-1)[..., 1]
         return np.hstack([target, identity])

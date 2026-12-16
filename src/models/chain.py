@@ -111,6 +111,7 @@ class ChainBert(MultiTaskBert):
         use_cuda: bool = False,
         n_chains: int = 1,
         propagation: str = "hard",
+        freeze_encoder: bool = False,
     ):
         super().__init__(
             model_type=model_type,
@@ -126,6 +127,7 @@ class ChainBert(MultiTaskBert):
             load_path=load_path,
             seed=seed,
             use_cuda=use_cuda,
+            freeze_encoder=freeze_encoder,
         )
         self.head_lr = head_lr
         self.n_chains = n_chains

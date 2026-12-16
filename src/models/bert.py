@@ -10,6 +10,9 @@ class Bert(_HFClassifier):
     classification head learn at `learning_rate` (the standard recipe, Devlin et al., 2019).
     Defaults: the small-dataset baseline of Mosbach et al. (2021): learning rate 2e-5, batch 16,
     weight decay 0.01, 10% warmup, 20 epochs.
+
+    `freeze_encoder=True`: the pretrained encoder stays fixed and only the head learns (a
+    linear probe on the pretrained features: the untuned counterpart of fine-tuning).
     """
 
     _output_name = "bert_cls"
@@ -30,6 +33,7 @@ class Bert(_HFClassifier):
         load_path: str | None = None,
         seed: int = SEED,
         use_cuda: bool = False,
+        freeze_encoder: bool = False,
     ):
         self.model_type = model_type
         self.learning_rate = learning_rate
@@ -44,3 +48,9 @@ class Bert(_HFClassifier):
         self.load_path = load_path
         self.seed = seed
         self.use_cuda = use_cuda
+        self.freeze_encoder = freeze_encoder
+
+    def _prepare_for_training(self, model):
+        if self.freeze_encoder:
+            model.base_model.requires_grad_(False)  # the encoder; the head (and chain weights) still learn
+        return super()._prepare_for_training(model)
