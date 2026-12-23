@@ -149,6 +149,7 @@ class ContextBert(Bert):
         context_mode: str = "append",  # "append" | "concat" | "embed" | "enhance"
         context_encoder: str = "sentence-transformers/paraphrase-multilingual-mpnet-base-v2",  # "embed" only
         enhanced_file: str | None = None,  # "enhance" only: TSV from src/enhance_context.py
+        freeze_encoder: bool = False,
     ):
         super().__init__(
             model_type=model_type,
@@ -164,6 +165,7 @@ class ContextBert(Bert):
             load_path=load_path,
             seed=seed,
             use_cuda=use_cuda,
+            freeze_encoder=freeze_encoder,
         )
         self.context_mode = context_mode
         self.context_encoder = context_encoder
