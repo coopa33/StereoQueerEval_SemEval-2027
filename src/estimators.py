@@ -26,7 +26,7 @@ from models.context_llama import ContextGenerativeLlama, ContextLlama
 from models.generative import GenerativeLlama
 from models.multitask import MultiTaskBert
 from models.relevance import RelevanceLlama
-from models.twostep import TwoStepBert, TwoStepLlama
+from models.twostep import TwoStepBert, TwoStepContextBert, TwoStepLlama
 
 # name -> factory returning an unfitted estimator with default settings.
 # X is raw text, so classic sklearn models get a TF-IDF step in front; their
@@ -58,6 +58,8 @@ ESTIMATORS: dict[str, Callable[[], BaseEstimator]] = {
     "gen_llama": GenerativeLlama,
     # Subtask B in two binary steps: hateful or not, then explicit or implicit
     "two_step_bert": TwoStepBert,
+    # The same with a context (--context), the four methods of ctx_bert
+    "two_step_ctx_bert": TwoStepContextBert,
     # The same without training (--zero-shot): two questions per comment, LM head
     # (Llama: prompts/hate_speech_twostep.txt; Qwen, chat template: prompts/hate_speech_twostep_chat.txt)
     "two_step_llama": TwoStepLlama,

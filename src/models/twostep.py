@@ -11,6 +11,7 @@ from sklearn.utils.multiclass import unique_labels
 
 from models.base import _HFClassifier
 from models.bert import Bert
+from models.context import ContextBert
 from models.relevance import RelevanceLlama
 
 
@@ -29,16 +30,25 @@ class TwoStepBert(_TwoStep, Bert):
     """Two Berts with the same settings: step 1 (hateful or not) on every training row, step 2
     (explicit or implicit) on the hateful rows only."""
 
+    step = Bert  # the model of each step
+
     def fit(self, X, y):
         X, y = np.asarray(X), np.asarray(y)
         self.classes_ = unique_labels(y)
         hate = y != self.classes_[0]
-        self.step1_ = Bert(**self.get_params()).fit(X, np.where(hate, "yes", "no"))
-        self.step2_ = Bert(**self.get_params()).fit(X[hate], y[hate])
+        self.step1_ = self.step(**self.get_params()).fit(X, np.where(hate, "yes", "no"))
+        self.step2_ = self.step(**self.get_params()).fit(X[hate], y[hate])
         return self
 
     def predict_proba(self, X):
         return _two_step(self.step1_.predict_proba(X)[:, 1], self.step2_.predict_proba(X))
+
+
+class TwoStepContextBert(TwoStepBert, ContextBert):
+    """`two_step_bert` with a context (`--context`): both steps are `ContextBert`s with the same
+    `context_mode`."""
+
+    step = ContextBert
 
 
 class TwoStepLlama(_TwoStep, RelevanceLlama):
