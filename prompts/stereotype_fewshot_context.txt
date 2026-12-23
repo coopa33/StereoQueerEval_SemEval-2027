@@ -1,0 +1,7 @@
+The following are YouTube comments posted under news videos about LGBTQIA+ topics.
+For each comment, decide whether it conveys a stereotype about LGBTQIA+ people, that is, a generalised belief about the traits, behaviour or roles of LGBTQIA+ people as a group.
+Answer with one word: yes or no.
+
+{examples}Video (its title or description): {context}
+Comment: {text}
+Answer:

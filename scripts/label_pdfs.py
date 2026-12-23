@@ -14,7 +14,8 @@ SUBTASKS = {"a": ("A_stereotype", "Subtask A (stereotype)"), "b": ("B_hate_speec
 COMPARISONS = {"finetuned": "zero-shot_vs_fine-tuned", "fewshot": "zero-shot_vs_few-shot",
                "context": "context_injection", "context-llama": "context_injection",
                "context-gen_llama": "context_injection", "models": "model_design",
-               "twostep-context": "two_steps_with_context", "soft-context": "soft_propagation"}
+               "twostep-context": "two_steps_with_context", "soft-context": "soft_propagation",
+               "powerset": "model_design"}  # lp_bert next to the other C designs
 PARTS = {"stereotype": "Stereotype", "hate\\_speech": "Hate speech", "target": "Target type", "identity": "Identities"}
 METRICS = ["precision", "recall", "f1"]
 
@@ -75,6 +76,8 @@ for t, (sub_dir, sub_name) in SUBTASKS.items():
         data = {f.stem.split("_")[-1]: per_class(f) for f in files}
         data = {l: data[l] for l in ["EN", "IT", "NL"]}
         for model in data["EN"]:
+            if key == "powerset" and "soft" in model:  # soft propagation only in its own folder
+                continue
             header = f"{sub_name} --- {comp_dir.replace('_', ' ')}"
             jobs.append((out / sub_dir / comp_dir / f"{model.replace(chr(92), '')}.pdf",
                          document(model, header, {l: data[l][model] for l in data})))
