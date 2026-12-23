@@ -14,6 +14,44 @@ from models.bert import Bert
 from models.chain import ChainBert
 
 
+def enhance(text: list[str], context: list[str], enhanced_file: str) -> list[str]:
+    """The LLM rewrite of every (comment, context) pair, from a TSV of src/enhance_context.py."""
+    table = pd.read_csv(enhanced_file, sep="\t", keep_default_na=False)
+    enhanced = dict(zip(zip(table["text"], table["context"]), table["enhanced"]))
+    return [enhanced[t, c] for t, c in zip(text, context)]
+
+
+@torch.no_grad()
+def embed_contexts(context: list[str], encoder_name: str, max_length: int | None, batch_size: int, device: str) -> np.ndarray:
+    """Sentence embeddings of the contexts (each distinct one once; mean pooling, normalised);
+    "" -> zero vector. max_length None: the encoder's own limit."""
+    tokenizer = AutoTokenizer.from_pretrained(encoder_name)
+    encoder = AutoModel.from_pretrained(encoder_name).to(device).eval()
+    unique = sorted(set(context) - {""})
+    vecs = {"": torch.zeros(encoder.config.hidden_size)}
+    for s in range(0, len(unique), batch_size):
+        texts = unique[s : s + batch_size]
+        batch = tokenizer(texts, padding=True, truncation=True, max_length=max_length, return_tensors="pt").to(encoder.device)
+        mask = batch["attention_mask"][..., None]
+        mean = (encoder(**batch).last_hidden_state * mask).sum(1) / mask.sum(1)
+        vecs.update(zip(texts, F.normalize(mean, dim=-1).cpu()))
+    return torch.stack([vecs[c] for c in context]).numpy()
+
+
+def context_loss(multi_label: bool):
+    """Trainer loss on the logits of a context wrapper (which computes no loss itself)."""
+    if multi_label:
+        return lambda outputs, labels, **_: F.binary_cross_entropy_with_logits(outputs.logits.float(), labels.float())
+    return lambda outputs, labels, **_: F.cross_entropy(outputs.logits.float(), labels)
+
+
+def as_rows(features):
+    """A slice ds[a:b] in prediction (dict of lists) -> list of rows, as the Trainer passes them."""
+    if isinstance(features, dict):
+        return [dict(zip(features, row)) for row in zip(*features.values())]
+    return features
+
+
 class ContextModel(nn.Module):
     """Sequence-classification encoder that also reads a context, for the "concat" and "embed"
     modes of `ContextBert`:
@@ -150,31 +188,12 @@ class ContextBert(Bert):
     def _loss_func(self):
         if not self._two_inputs():
             return None  # the model's own loss
-        if self.multi_label_:
-            return lambda outputs, labels, **_: F.binary_cross_entropy_with_logits(outputs.logits.float(), labels.float())
-        return lambda outputs, labels, **_: F.cross_entropy(outputs.logits.float(), labels)
-
-    @torch.no_grad()
-    def _embed_context(self, context: list[str]) -> np.ndarray:
-        """Sentence embeddings of the contexts (each distinct one once); "" -> zero vector."""
-        tokenizer = AutoTokenizer.from_pretrained(self.context_encoder)
-        encoder = AutoModel.from_pretrained(self.context_encoder).to("cuda" if self._cuda() else "cpu").eval()
-        unique = sorted(set(context) - {""})
-        vecs = {"": torch.zeros(encoder.config.hidden_size)}
-        for s in range(0, len(unique), self.eval_batch_size):
-            texts = unique[s : s + self.eval_batch_size]
-            batch = tokenizer(texts, padding=True, truncation=True, max_length=self.max_seq_length, return_tensors="pt").to(encoder.device)
-            mask = batch["attention_mask"][..., None]
-            mean = (encoder(**batch).last_hidden_state * mask).sum(1) / mask.sum(1)
-            vecs.update(zip(texts, F.normalize(mean, dim=-1).cpu()))
-        return torch.stack([vecs[c] for c in context]).numpy()
+        return context_loss(self.multi_label_)
 
     def _to_ds(self, X, y=None) -> Dataset:
         text, context = np.asarray(X).T.tolist()
         if self.context_mode == "enhance":
-            table = pd.read_csv(self.enhanced_file, sep="\t", keep_default_na=False)
-            enhanced = dict(zip(zip(table["text"], table["context"]), table["enhanced"]))
-            return super()._to_ds([enhanced[t, c] for t, c in zip(text, context)], y)
+            return super()._to_ds(enhance(text, context, self.enhanced_file), y)
         tok, max_len = self.tokenizer_, self.max_seq_length
         if self.context_mode == "append":
             data = dict(tok(text, context, truncation="longest_first", max_length=max_len))
@@ -184,7 +203,8 @@ class ContextBert(Bert):
             ctx = tok(context, truncation=True, max_length=max_len)
             data |= {"ctx_input_ids": ctx["input_ids"], "ctx_attention_mask": ctx["attention_mask"]}
         if self.context_mode == "embed":
-            data["ctx_vec"] = self._embed_context(context).tolist()
+            device = "cuda" if self._cuda() else "cpu"
+            data["ctx_vec"] = embed_contexts(context, self.context_encoder, self.max_seq_length, self.eval_batch_size, device).tolist()
         if y is not None:
             data["label"] = (y.astype(float) if self.multi_label_ else np.searchsorted(self.classes_, y)).tolist()
         return Dataset.from_dict(data)
@@ -192,8 +212,7 @@ class ContextBert(Bert):
     def _collate(self, features):
         if not self._two_inputs():
             return super()._collate(features)
-        if isinstance(features, dict):  # a slice ds[a:b] in prediction: dict of lists -> list of rows
-            features = [dict(zip(features, row)) for row in zip(*features.values())]
+        features = as_rows(features)
         batch = super()._collate([{k: v for k, v in f.items() if not k.startswith("ctx_")} for f in features])
         if self.context_mode == "concat":
             ctx = self.tokenizer_.pad(

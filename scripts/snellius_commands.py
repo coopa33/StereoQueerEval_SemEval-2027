@@ -1,9 +1,9 @@
-"""Turn the comparison runs of notebooks/colab2.ipynb (sections 5-16) into task lists for Snellius,
+"""Turn the comparison runs of notebooks/colab2.ipynb (sections 5-16 and 18-20) into task lists for Snellius,
 or, with --tables, write their LaTeX tables once all runs are done (login node, CPU only).
 
 The notebook stays the single source of truth: its cells are executed here with a stand-in for
 get_ipython() that collects the shell commands instead of running them. Run from the repo root:
-    python scripts/snellius_commands.py           # outputs/snellius/{enhance,main,ctx,fa}.txt, one command per line
+    python scripts/snellius_commands.py           # outputs/snellius/{enhance,main,ctx,fa,ctx_dec}.txt, one command per line
     python scripts/snellius_commands.py --tables  # outputs/tables/*.tex (the notebook's tex() cells)
 """
 
@@ -26,7 +26,7 @@ def main() -> None:
     cells = json.loads(Path("notebooks/colab2.ipynb").read_text())["cells"]
     ip = Collect()
     env = {"get_ipython": lambda: ip, "display": print}
-    lists = {"enhance": [], "main": [], "ctx": [], "fa": []}  # ctx runs wait for enhance (the `enhance` method reads its files)
+    lists = {"enhance": [], "main": [], "ctx": [], "fa": [], "ctx_dec": []}  # ctx, ctx_dec wait for enhance (the `enhance` method reads its files)
     section = 0
     for cell in cells:
         src = "".join(cell["source"])
@@ -34,13 +34,13 @@ def main() -> None:
             if m := re.match(r"## (\d+)\.", src):
                 section = int(m[1])
             continue
-        if not (section == 1 or 5 <= section <= 16) or src.startswith("results(") or (src.startswith("tex(") and not tables):
+        if not (section == 1 or 5 <= section <= 16 or section >= 18) or src.startswith("results(") or (src.startswith("tex(") and not tables):
             continue
         # IPython `!cmd {x}` lines (section 5) -> get_ipython().system(f"cmd {x}")
         src = re.sub(r"^(\s*)!(.*)$", lambda m: f'{m[1]}get_ipython().system(f"{m[2]}")', src, flags=re.M)
         n = len(ip.cmds)
         exec(src, env)
-        key = "enhance" if section == 5 else "ctx" if "ctx_pipeline(" in src else "fa" if section == 16 else "main"
+        key = "ctx_dec" if section >= 18 else "enhance" if section == 5 else "ctx" if "ctx_pipeline(" in src else "fa" if section == 16 else "main"
         lists[key] += ip.cmds[n:]
     if tables:
         return

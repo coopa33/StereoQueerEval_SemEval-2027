@@ -136,6 +136,10 @@ class GenerativeLlama(Llama):
         batch["labels"] = batch["labels"][:, -k:]
         return batch
 
+    def _extra_inputs(self, X) -> dict[str, np.ndarray]:
+        """Per-row model inputs besides the token ids (one array row per text), for predict_proba."""
+        return {}
+
     def _pad(self, ids, device):
         batch = self.tokenizer_.pad({"input_ids": ids}, return_tensors="pt").to(device)
         return batch["input_ids"], batch["attention_mask"]
@@ -157,18 +161,21 @@ class GenerativeLlama(Llama):
         device = next(self.model_.parameters()).device
         prompts, heads = self._prompt_ids(X), self._target_ids()
         word_ids = [h[0] for h in heads]  # first token of " group" / " individual"
+        extra = self._extra_inputs(X)
         order = np.argsort([-len(p) for p in prompts], kind="stable")  # as in the base class
 
         out = []
         for s in range(0, len(order), self.eval_batch_size):
             idx = order[s : s + self.eval_batch_size]
             ids, mask = self._pad([prompts[i] for i in idx], device)
+            more = {k: torch.as_tensor(v[idx]).to(device) for k, v in extra.items()}
             with torch.autocast("cuda", dtype=self._half_dtype(), enabled=self._cuda()):
                 logits = self.model_(
                     input_ids=ids,
                     attention_mask=mask,
                     position_ids=(mask.cumsum(-1) - 1).clamp(min=0),
                     logits_to_keep=1,
+                    **more,
                 ).logits[:, -1, word_ids]
                 p = torch.softmax(logits.float(), dim=-1).cpu().numpy()
                 g = (np.asarray(target)[idx] if target is not None else p).argmax(1)
@@ -179,6 +186,7 @@ class GenerativeLlama(Llama):
                     max_new_tokens=self.max_new_tokens,
                     do_sample=False,
                     use_cache=True,  # the config turns it off for training
+                    **more,
                 )
             texts = self.tokenizer_.batch_decode(gen[:, ids.shape[1] :], skip_special_tokens=True)
             out.append(np.hstack([p, np.stack([self._parse(t) for t in texts])]))

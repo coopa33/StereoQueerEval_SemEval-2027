@@ -17,6 +17,8 @@ Example:
 Context models with the settings of the model without context (no search, threshold only):
     python src/tune.py --model ctx_bert --context yt_title --set context_mode=concat \
         --set learning_rate=3e-05 ... --fixed --n-trials 1 --use-cuda
+    python src/tune.py --model ctx_qwen --context yt_title --set context_mode=embed --set head=lm \
+        --prompt-file prompts/stereotype_context_chat.txt --set learning_rate=... --fixed --n-trials 1 --use-cuda
 A context method is a different model, so its probabilities are calibrated differently: the
 threshold tuned for the model without context does not carry over, and 0.5 would put the
 context methods at a disadvantage. --fixed trains once on train and tunes the threshold on dev.
@@ -46,7 +48,7 @@ from paths import P_OUT, RAW_DATA_DICT
 from pipeline import parse_set, run_label, to_task_c_labels, tune_threshold
 from task_c_evaluation import calculate_task_c_metrics
 
-TUNABLE = ["llama", "qwen", "bert", "mt_bert", "chain_bert", "gen_llama", "ctx_bert", "ctx_chain_bert"]
+TUNABLE = ["llama", "qwen", "bert", "mt_bert", "chain_bert", "gen_llama", "ctx_bert", "ctx_chain_bert", "ctx_llama", "ctx_qwen", "ctx_gen_llama"]
 MODELS = {name: ESTIMATORS[name] for name in TUNABLE}
 
 
@@ -155,7 +157,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--language", choices=list(RAW_DATA_DICT), default="EN")
     p.add_argument("--input", nargs="+", choices=INPUTS, default=["yt_comment"])
     p.add_argument("--target", choices=TASKS, default="stereotype")
-    p.add_argument("--context", choices=CONTEXTS, default=None, help="Context column next to the text (ctx_bert, ctx_chain_bert).")
+    p.add_argument("--context", choices=CONTEXTS, default=None, help="Context column next to the text (ctx_* models).")
     p.add_argument(
         "--test-size", type=float, default=0.3, help="Held out, never used here."
     )

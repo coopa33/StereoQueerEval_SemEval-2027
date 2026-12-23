@@ -1,5 +1,5 @@
 """LLM Enhance (Brook & Markov, 2025): an instruction LLM rewrites each comment and its context
-(yt_title or yt_description) into one text, for `ctx_bert` with context_mode=enhance.
+(yt_title or yt_description) into one text, for the ctx_* models with context_mode=enhance.
 
     python src/enhance_context.py --language EN --context yt_title
 

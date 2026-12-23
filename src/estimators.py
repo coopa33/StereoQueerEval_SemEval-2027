@@ -22,6 +22,7 @@ from models.bert import Bert
 from models.llama import Llama
 from models.chain import ChainBert
 from models.context import ContextBert, ContextChainBert
+from models.context_llama import ContextGenerativeLlama, ContextLlama
 from models.generative import GenerativeLlama
 from models.multitask import MultiTaskBert
 from models.relevance import RelevanceLlama
@@ -47,6 +48,12 @@ ESTIMATORS: dict[str, Callable[[], BaseEstimator]] = {
     "ctx_bert": ContextBert,
     # Subtask C: chain_bert with a context (--context), the same four methods
     "ctx_chain_bert": ContextChainBert,
+    # Llama / Qwen (LoRA) with a context (--context), the same four methods ("concat": head=cls only);
+    # prompts/*_context*.txt have the {context} placeholder
+    "ctx_llama": ContextLlama,
+    "ctx_qwen": partial(ContextLlama, model_type="unsloth/Qwen2.5-7B-Instruct-bnb-4bit", chat=True, context_token="<|box_start|>"),
+    # Subtask C: gen_llama with a context: append, embed or enhance
+    "ctx_gen_llama": ContextGenerativeLlama,
     # Subtask C: generates the target type, then the identities
     "gen_llama": GenerativeLlama,
     # Subtask B in two binary steps: hateful or not, then explicit or implicit

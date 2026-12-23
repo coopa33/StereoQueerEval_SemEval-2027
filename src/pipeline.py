@@ -60,7 +60,7 @@ def parse_args() -> argparse.Namespace:
         "--context",
         choices=CONTEXTS,
         default=None,
-        help="Context column passed next to the input (ctx_bert): X becomes [text, context] pairs.",
+        help="Context column passed next to the input (ctx_* models): X becomes [text, context] pairs.",
     )
     p.add_argument(
         "--test-size", type=float, default=0.2,
@@ -364,7 +364,7 @@ def main() -> None:
     model.fit(X_train, y_train)
     # Decision threshold: binary (A) and identities (C); never tuned on the test split.
     # gen_llama generates its identities (no threshold); hard voting has no probabilities
-    has_threshold = hasattr(model, "threshold") and args.model != "gen_llama" and (task_c or len(model.classes_) == 2)
+    has_threshold = hasattr(model, "threshold") and not args.model.endswith("gen_llama") and (task_c or len(model.classes_) == 2)
     if has_threshold and args.dev_size:
         model.set_params(threshold=tune_threshold(model, model.predict_proba(X_dev), y_dev))
         print(f"[eval] threshold {model.threshold} (tuned on dev)")
