@@ -363,8 +363,8 @@ def main() -> None:
     print(f"[model] {label} | {model}")
     model.fit(X_train, y_train)
     # Decision threshold: binary (A) and identities (C); never tuned on the test split.
-    # gen_llama generates its identities (no threshold); hard voting has no probabilities
-    has_threshold = hasattr(model, "threshold") and not args.model.endswith("gen_llama") and (task_c or len(model.classes_) == 2)
+    # gen_llama generates its identities and lp_bert picks a whole combination (no threshold); hard voting has no probabilities
+    has_threshold = hasattr(model, "threshold") and not args.model.endswith(("gen_llama", "lp_bert")) and (task_c or len(model.classes_) == 2)
     if has_threshold and args.dev_size:
         model.set_params(threshold=tune_threshold(model, model.predict_proba(X_dev), y_dev))
         print(f"[eval] threshold {model.threshold} (tuned on dev)")

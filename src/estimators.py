@@ -25,6 +25,7 @@ from models.context import ContextBert, ContextChainBert
 from models.context_llama import ContextGenerativeLlama, ContextLlama
 from models.generative import GenerativeLlama
 from models.multitask import MultiTaskBert
+from models.powerset import PowersetBert
 from models.relevance import RelevanceLlama
 from models.twostep import TwoStepBert, TwoStepContextBert, TwoStepLlama
 
@@ -44,6 +45,8 @@ ESTIMATORS: dict[str, Callable[[], BaseEstimator]] = {
     "br_qwen": partial(RelevanceLlama, model_type="unsloth/Qwen2.5-7B-Instruct-bnb-4bit", chat=True),
     # Classifier chain(s) over target type and identities as heads on one encoder (ECC if n_chains > 1)
     "chain_bert": ChainBert,
+    # Subtask C as one multi-class problem: each combination of target type and identities is a class
+    "lp_bert": PowersetBert,
     # Subtasks A and B: Bert with a context (--context), four injection methods (context_mode)
     "ctx_bert": ContextBert,
     # Subtask C: chain_bert with a context (--context), the same four methods
